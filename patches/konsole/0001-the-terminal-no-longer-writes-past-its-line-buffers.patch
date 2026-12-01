@@ -1,0 +1,72 @@
+Subject: The terminal no longer writes past its line buffers
+
+When Konsole draws a line it turns the cells into one UTF-16 string and
+fills position tables (log2line, line2log, the shaping and bidi maps and a
+bit set of the positions in use). Those tables hold 1024 entries and are
+indexed by the position in the string, not by the column. Konsole caps the
+columns at 1023, but one cell can take many UTF-16 units: a letter with
+combining marks, an emoji with a skin tone, a ZWJ family. A line of such
+cells went past the end of the tables and wrote over the stack.
+
+Seen on 2026-11-28 on a Raye 1.0 laptop: scrolling up through history,
+Konsole crashed in realloc, called from TerminalDisplay::bidiMap() inside
+paintEvent (the heap was already damaged), and parts of the window had
+been drawn blank before that. Upstream master still has the same tables.
+
+The line is now kept under 1024 units: each cell may take only what still
+leaves one unit for every cell after it, and a cell that would not fit is
+drawn as one U+FFFD instead. Normal text never gets near the limit; only
+lines made of very long clusters lose a few glyphs, where before they
+corrupted memory.
+
+Reason: the overflow is in the drawing code itself. Turning off bidi
+rendering in the profile does not avoid it (the tables are filled before
+that choice is read), and nothing outside the program can bound a stack
+buffer inside it.
+
+--- a/src/terminalDisplay/TerminalDisplay.cpp
++++ b/src/terminalDisplay/TerminalDisplay.cpp
+@@ -3227,7 +3227,15 @@
+     // line is a translation of screenline to Utf-16 for ICU library
+     // UTF-16 characters are not of constant length (and there are konsole's extended characters as well)
+     // log2line and line2log translate positions in screenline to positions in line (and reverse)
+-    const int linewidth = _usedColumns;
++    // Raye: every array this fills (log2line, line2log, shapemap, vis2line,
++    // notSkipped and the ICU buffers below) holds MAX_LINE_WIDTH entries and
++    // is indexed by the position in the UTF-16 line, not by the column. A
++    // cell can take many UTF-16 units (a character with combining marks, an
++    // emoji sequence), so a line of them went past the end of the arrays and
++    // wrote over the stack: Konsole crashed later in the same paint, or drew
++    // part of the window blank. The line is now kept under MAX_LINE_WIDTH
++    // units: a cell that would not fit is drawn as one U+FFFD.
++    const int linewidth = qMin(_usedColumns, MAX_LINE_WIDTH - 1);
+     uint32_t notSkipped[MAX_LINE_WIDTH / 32] = {};
+     int i;
+     int lastNonSpace = 0;
+@@ -3242,17 +3250,26 @@
+         line2log[pos] = i;
+         notSkipped[pos / 32] |= 1ul << (pos % 32);
+         const Character char_value = screenline[i];
++        // what this cell may take and still leave one unit for each cell
++        // after it, so the whole line stays under MAX_LINE_WIDTH - 1 units
++        const int room = MAX_LINE_WIDTH - 1 - (linewidth - i - 1) - pos;
+         if (char_value.rendition.f.extended != 0) {
+             // sequence of characters
+             ushort extendedCharLength = 0;
+             if (const char32_t *chars = ExtendedCharTable::instance.lookupExtendedChar(char_value.character, extendedCharLength)) {
+                 Q_ASSERT(extendedCharLength > 1);
+                 convertBuffer.assign(chars, chars + extendedCharLength);
++                if (convertBuffer.size() > room) {
++                    convertBuffer = QString(QChar::ReplacementCharacter);
++                }
+                 line.append(convertBuffer);
+             }
+             lastNonSpace = i;
+         } else {
+             convertBuffer.assign(&char_value.character, &char_value.character + 1);
++            if (convertBuffer.size() > room) {
++                convertBuffer = QString(QChar::ReplacementCharacter);
++            }
+             line.append(convertBuffer);
+             if (!line[line.size() - 1].isSpace()) {
+                 lastNonSpace = i;
