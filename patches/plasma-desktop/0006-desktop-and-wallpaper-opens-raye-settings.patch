@@ -1,0 +1,66 @@
+Subject: Desktop and Wallpaper opens Raye Settings
+
+"Desktop and Wallpaper" in the desktop's menu (and Ctrl+Shift+D) opened
+Plasma's own settings window. It now opens the Background page of Raye
+Settings. KDE Plasma (standard), or a system without Raye Settings, keeps
+Plasma's window.
+
+Reason: this cannot be done outside the source. The action is defined in
+the desktop containment's own QML package and calls the shell's
+configureRequested(), which opens the window inside plasmashell; no
+command is started, so the systemsettings and kcmshell6 relays of Raye
+Settings never see it, and no setting, script or look-and-feel package
+can change what the action does.
+
+--- a/containments/desktop/package/contents/ui/main.qml
++++ b/containments/desktop/package/contents/ui/main.qml
+@@ -448,7 +448,13 @@
+             text: i18nc("@action:inmenu opens config dialog", "Desktop and Wallpaper")
+             icon.name: "preferences-desktop-wallpaper"
+             shortcut:"Ctrl+Shift+D"
+-            onTriggered: Plasmoid.containment.configureRequested(Plasmoid)
++            onTriggered: {
++                if (Folder.AppLauncher.rayeSettings) {
++                    Folder.AppLauncher.openUrl("settings:personalization/background");
++                } else {
++                    Plasmoid.containment.configureRequested(Plasmoid);
++                }
++            }
+         }
+ 
+         Component.onCompleted: {
+--- a/containments/desktop/plugins/folder/applauncher.cpp
++++ b/containments/desktop/plugins/folder/applauncher.cpp
+@@ -9,6 +9,8 @@
+ #include <KIO/OpenUrlJob>
+ #include <KNotificationJobUiDelegate>
+ 
++#include <QStandardPaths>
++
+ void AppLauncher::openUrl(const QUrl &url)
+ {
+     auto *job = new KIO::OpenUrlJob(url);
+@@ -16,4 +18,10 @@
+     job->start();
+ }
+ 
++bool AppLauncher::rayeSettings() const
++{
++    return qEnvironmentVariable("RAYE_PROFILE") != QLatin1String("standard")
++        && !QStandardPaths::findExecutable(QStringLiteral("raye-settings")).isEmpty();
++}
++
+ #include "moc_applauncher.cpp"
+--- a/containments/desktop/plugins/folder/applauncher.h
++++ b/containments/desktop/plugins/folder/applauncher.h
+@@ -15,8 +15,10 @@
+     Q_OBJECT
+     QML_ELEMENT
+     QML_SINGLETON
++    Q_PROPERTY(bool rayeSettings READ rayeSettings CONSTANT)
+ public:
+     Q_INVOKABLE void openUrl(const QUrl &url);
++    bool rayeSettings() const;
+ 
+ private:
+ };
