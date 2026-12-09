@@ -1,0 +1,209 @@
+Subject: KDE's Dolphin lives next to Raye Files, for KDE Plasma (standard)
+
+Raye Files is Dolphin with Raye's window around it, and its package takes
+every path of Dolphin's own: /usr/bin/dolphin, org.kde.dolphin.desktop,
+the FileManager1 service, plasma-dolphin.service, the translations, the
+settings files and the plugins (165 of the 182 files of dolphin and
+dolphin-data, measured on 2026-12-09). The two can not be installed side
+by side, and KDE Plasma (standard) is meant to open KDE's own Dolphin.
+
+This builds Dolphin as KDE ships it into a prefix of its own,
+/usr/lib/raye/kde-dolphin, as one package, raye-kde-dolphin: the program,
+its private library and its own libdolphinvcs, its plugins, its data, its
+D-Bus and systemd files. The build stops if one file lands outside the
+prefix. The program runs through a wrapper that puts its own plugins and
+data first, so it never loads Raye Files' plugins, which are built against
+another library. Its menu entry starts that program by its full path: under
+the name "dolphin" the system knows only Raye Files.
+
+KDE Plasma (standard) shows this entry in place of Raye Files' one and
+sends "show in folder" to it (raye/theme, raye-plasma-standard); the Raye
+desktop never sees it.
+
+Reason: the entry's Exec line is in Dolphin's own source, and it is what
+decides which file manager the menu and the taskbar open: no setting can
+make a desktop file named org.kde.dolphin.desktop run anything else, and a
+second copy of Dolphin can only be built from its source.
+diff -ruN a/debian/control b/debian/control
+--- a/debian/control	2026-03-05 13:43:59.000000000 +0000
++++ b/debian/control	2026-12-09 19:52:40.992169925 +0000
+@@ -48,92 +48,18 @@
+ Vcs-Browser: https://code.launchpad.net/~kubuntu-packagers/kubuntu-packaging/+git/dolphin
+ Vcs-Git: https://git.launchpad.net/~kubuntu-packagers/kubuntu-packaging/+git/dolphin
+ 
+-Package: dolphin
++Package: raye-kde-dolphin
+ Section: utils
+ Architecture: any
+ Depends: baloo6,
+-         dolphin-data (= ${source:Version}),
++         kio-extras,
+          ${misc:Depends},
+          ${shlibs:Depends},
+-Recommends: dolphin-doc (>= 4:24.05.2~),
+-            dolphin-plugins,
+-            ffmpegthumbs,
++Recommends: ffmpegthumbs,
+             kdegraphics-thumbnailers,
+-            kdenetwork-filesharing,
+             kimageformat6-plugins,
+-            kio-extras (>= 4:24.12.2~),
+             qt6-image-formats-plugins,
+-Suggests: kio-admin,
+-Breaks: dolphin-data (<< 4:24.12.2-2~), dolphin-plugins (<< 4:24.05~),
+-Replaces: dolphin-data (<< 4:24.12.2-2~),
+-Description: file manager
+- Dolphin is KDE's file manager that lets you navigate and browse the contents
+- of your hard drives, USB sticks, SD cards, and more. Creating, moving, or
+- deleting files and folders is simple and fast.
+- .
+- Features include:
+-   Customisable sidebars
+-   "Breadcrumb" navigation
+-   View properties remembered for each folder
+-   Split views
+-   Integrated terminal
+-   Network transparency
+-   Undo/redo functionality
+-   Ratings, comments, and tags
+-
+-Package: dolphin-dev
+-Section: libdevel
+-Architecture: any
+-Multi-Arch: same
+-Depends: ${misc:Depends},
+-Description: file manager - development files
+- Contains DBus interface XML files to access dolphin via the DBus
+- org.freedesktop.FileManager1 interface.
+-
+-Package: dolphin-doc
+-Section: doc
+-Architecture: all
+-Depends: ${misc:Depends},
+-Breaks: dolphin (<< 4:24.05.2-1~),
+-Replaces: dolphin (<< 4:24.05.2-1~),
+-Description: file manager - documentation
+- Dolphin is KDE's file manager that lets you navigate and browse the contents
+- of your hard drives, USB sticks, SD cards, and more. Creating, moving, or
+- deleting files and folders is simple and fast.
+- .
+- This package contains the HTML documentation.
+-
+-Package: dolphin-data
+-Section: utils
+-Architecture: all
+-Depends: ${misc:Depends},
+-Breaks: dolphin (<< 4:24.05.2-1~),
+-Replaces: dolphin (<< 4:24.05.2-1~),
+-Description: file manager - data
+- Dolphin is KDE's file manager that lets you navigate and browse the contents
+- of your hard drives, USB sticks, SD cards, and more. Creating, moving, or
+- deleting files and folders is simple and fast.
+- .
+- This package contains architecture-independent data files.
+-
+-Package: libdolphinvcs-dev
+-Section: libdevel
+-Architecture: any
+-Multi-Arch: same
+-Depends: libdolphinvcs6 (= ${binary:Version}),
+-         qt6-base-dev (>= 6.5.0~),
+-         ${misc:Depends},
+-Description: library to show version control in Dolphin - development files
+- This library enables developers to expand Dolphin with the ability to show
+- version control status in directories that are version controlled.
+- .
+- This package contains the development files.
+-
+-Package: libdolphinvcs6
+-Section: libs
+-Architecture: any
+-Multi-Arch: same
+-Depends: ${misc:Depends}, ${shlibs:Depends},
+-Description: library to show version control in Dolphin
+- This library enables developers to expand Dolphin with the ability to show
+- version control status in directories that are version controlled.
++Description: KDE's Dolphin, for KDE Plasma (standard) on Raye
++ Dolphin as KDE makes it, kept in /usr/lib/raye/kde-dolphin so that it
++ never meets Raye Files, which takes Dolphin's place in the Raye desktop.
++ KDE Plasma (standard) opens this one.
+diff -ruN a/debian/raye-kde-dolphin.install b/debian/raye-kde-dolphin.install
+--- a/debian/raye-kde-dolphin.install	1970-01-01 00:00:00.000000000 +0000
++++ b/debian/raye-kde-dolphin.install	2026-12-09 19:52:40.992169925 +0000
+@@ -0,0 +1 @@
++usr/lib/raye/kde-dolphin
+diff -ruN a/debian/raye-kde-dolphin.wrapper b/debian/raye-kde-dolphin.wrapper
+--- a/debian/raye-kde-dolphin.wrapper	1970-01-01 00:00:00.000000000 +0000
++++ b/debian/raye-kde-dolphin.wrapper	2026-12-09 20:13:34.077252171 +0000
+@@ -0,0 +1,10 @@
++#!/bin/sh
++# KDE's Dolphin next to Raye Files: its own plugins and data come first,
++# because the system's are Raye Files' and built against another library,
++# and so does its program, which Dolphin starts again by its name for a new
++# window ("show in folder"): under that name the system has Raye Files.
++p=/usr/lib/raye/kde-dolphin
++export PATH="$p/bin:${PATH:-/usr/bin:/bin}"
++export QT_PLUGIN_PATH="$p/lib/plugins${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"
++export XDG_DATA_DIRS="$p/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
++exec "$p/libexec/dolphin" "$@"
+diff -ruN a/debian/rules b/debian/rules
+--- a/debian/rules	2026-03-05 13:43:59.000000000 +0000
++++ b/debian/rules	2026-12-09 20:02:10.543977908 +0000
+@@ -2,18 +2,39 @@
+ 
+ export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+ 
+-libpkgs_gen_strict_local_shlibs = $(libpkgs_all_packages)
+-include /usr/share/pkg-kde-tools/qt-kde-team/3/library-packages.mk
++# KDE's Dolphin next to Raye Files, which owns every path of Dolphin's own
++# package: this one lives under a prefix of its own, nothing outside it.
++PREFIX = /usr/lib/raye/kde-dolphin
+ 
+ %:
+ 	dh $@
+ 
+ override_dh_auto_configure:
+-	dh_auto_configure -Skf6 -- -DBUILD_TESTING=OFF
++	dh_auto_configure -Skf6 -- -DBUILD_TESTING=OFF \
++		-DCMAKE_INSTALL_PREFIX=$(PREFIX) \
++		-DCMAKE_INSTALL_LIBDIR=lib \
++		-DCMAKE_INSTALL_LIBEXECDIR=libexec \
++		-DCMAKE_INSTALL_SYSCONFDIR=$(PREFIX)/etc \
++		-DKDE_INSTALL_USE_QT_SYS_PATHS=OFF \
++		-DKDE_INSTALL_SYSTEMDUSERUNITDIR=$(PREFIX)/lib/systemd/user \
++		-DKDE_INSTALL_ZSHAUTOCOMPLETEDIR=$(PREFIX)/share/zsh/site-functions \
++		-DCMAKE_INSTALL_RPATH=$(PREFIX)/lib
+ 
+ override_dh_auto_test:
+-	# Disable unittest at build time
+ 	:
+ 
+-override_dh_gencontrol-arch: libpkgs_gen_strict_local_shlibs
+-	dh_gencontrol -a
++# The program runs through a wrapper that puts its own plugins and data
++# first: the system's are Raye Files', built against another library.
++override_dh_auto_install:
++	dh_auto_install --destdir=debian/tmp
++	mkdir -p debian/tmp$(PREFIX)/libexec
++	mv debian/tmp$(PREFIX)/bin/dolphin debian/tmp$(PREFIX)/libexec/dolphin
++	install -m 755 debian/raye-kde-dolphin.wrapper debian/tmp$(PREFIX)/bin/dolphin
++	# not one file outside the prefix: there it would be Raye Files'
++	cd debian/tmp && ! find . ! -type d ! -path './usr/lib/raye/kde-dolphin/*' | grep .
++
++override_dh_shlibdeps:
++	dh_shlibdeps -l$(CURDIR)/debian/raye-kde-dolphin$(PREFIX)/lib
++
++override_dh_makeshlibs:
++	dh_makeshlibs -Xusr/lib/raye
+diff -ruN a/src/org.kde.dolphin.desktop b/src/org.kde.dolphin.desktop
+--- a/src/org.kde.dolphin.desktop	2026-12-09 19:52:02.671639020 +0000
++++ b/src/org.kde.dolphin.desktop	2026-12-09 19:52:02.683639187 +0000
+@@ -60,7 +60,7 @@
+ Name[vi]=Dolphin
+ Name[zh_CN]=Dolphin 文件管理器
+ Name[zh_TW]=Dolphin
+-Exec=dolphin %u
++Exec=/usr/lib/raye/kde-dolphin/bin/dolphin %u
+ Icon=org.kde.dolphin
+ Type=Application
+ X-DocPath=dolphin/index.html
