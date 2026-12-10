@@ -1,0 +1,409 @@
+Subject: On-screen displays sit against the panel
+
+The volume, brightness and other on-screen displays showed in the middle
+of the screen, two thirds down, over the windows. On Wayland KWin places
+an OSD itself unless its Plasma surface carries a position, and Dialog
+never sends one for an OSD, so the position a look computed in QML was
+dropped (measured on 2026-12-10, Plasma 6.6.7, Raye and KDE's own look).
+
+plasmashell now places the display itself at every show and whenever it
+changes size: on KWin's active output, on the part of the screen its
+panels leave free, 24 px from the panel and centred along it. A panel at
+the bottom wins over a dock on another edge; with no panel that keeps room
+(none, or one that hides) it sits at the bottom.
+The position goes to the window and to its Plasma surface. A look that
+leaves room around what it draws for a shadow says how much with a
+shadowMargin property, and the gap is counted from what it draws.
+[OSD] Gap in plasmashellrc changes the gap.
+
+Reason: a look-and-feel package cannot do it. Its QML can set x and y,
+but on Wayland only the Plasma surface carries a position to KWin, and
+Dialog and OsdWindow keep that surface to themselves; a KWin rule or
+script would have to know the panels, which only plasmashell knows.
+
+--- a/shell/CMakeLists.txt
++++ b/shell/CMakeLists.txt
+@@ -108,6 +108,9 @@ qt6_generate_wayland_protocol_client_sources(plasmashell_osd
+ )
+ 
+ target_sources(plasmashell PRIVATE ${plasma_shell_SRCS})
++# osd.cpp places the OSD through PlasmaShellWaylandIntegration, whose header
++# needs qwayland-plasma-shell.h: plasmashell_osd generates it in this folder
++add_dependencies(plasmashell plasmashell_osd)
+ 
+ target_link_libraries(plasmashell PRIVATE
+  KF6::ConfigCore # Activate KRunner on the desktop
+--- a/shell/osd.cpp
++++ b/shell/osd.cpp
+@@ -7,16 +7,21 @@
+ 
+ #include "osd.h"
+ #include "debug.h"
++#include "osdplacement.h"
++#include "screenpool.h"
+ #include "shellcorona.h"
+ 
+ #include <QDBusConnection>
+ #include <QDBusMessage>
+ #include <QDBusReply>
+ #include <QDebug>
++#include <QGuiApplication>
++#include <QScreen>
+ #include <QTimer>
+ #include <QWindow>
+ 
+ #include <KRuntimePlatform>
++#include <PlasmaQuick/PlasmaShellWaylandIntegration>
+ #include <PlasmaQuick/SharedQmlEngine>
+ #include <klocalizedstring.h>
+ 
+@@ -242,6 +247,17 @@ bool Osd::init()
+ 
+     m_timeout = m_osdObject->rootObject()->property("timeout").toInt();
+ 
++    // a display that grows (a media card above the pill) stays against the panel
++    if (auto *window = qobject_cast<QWindow *>(m_osdObject->rootObject())) {
++        const auto replace = [this, window] {
++            if (window->isVisible()) {
++                placeOsd();
++            }
++        };
++        connect(window, &QWindow::widthChanged, this, replace);
++        connect(window, &QWindow::heightChanged, this, replace);
++    }
++
+     if (!m_osdTimer) {
+         m_osdTimer = new QTimer(this);
+         m_osdTimer->setSingleShot(true);
+@@ -298,6 +314,8 @@ void Osd::showOsd()
+ 
+     auto *rootObject = m_osdObject->rootObject();
+ 
++    placeOsd();
++
+     // if our OSD understands animating the opacity, do it;
+     // otherwise just show it to not break existing lnf packages
+     if (rootObject->property("animateOpacity").isValid()) {
+@@ -313,6 +331,42 @@ void Osd::showOsd()
+     m_osdTimer->start(m_timeout);
+ }
+ 
++// The screen in use: KWin's active output (the one with the active window
++// or the pointer), else the primary screen
++QScreen *Osd::activeScreen() const
++{
++    QDBusMessage call = QDBusMessage::createMethodCall(u"org.kde.KWin"_s, u"/KWin"_s, u"org.kde.KWin"_s, u"activeOutputName"_s);
++    const QDBusReply<QString> reply = QDBusConnection::sessionBus().call(call, QDBus::Block, 200);
++    if (reply.isValid()) {
++        const auto screens = QGuiApplication::screens();
++        for (QScreen *screen : screens) {
++            if (screen->name() == reply.value()) {
++                return screen;
++            }
++        }
++    }
++    return QGuiApplication::primaryScreen();
++}
++
++// Against the panel, centred along it, rather than where KWin puts a display
++// it places itself (in the middle, two thirds down). On Wayland the position
++// has to go through the Plasma surface: Dialog does not send it for an OSD.
++void Osd::placeOsd()
++{
++    auto *window = qobject_cast<QWindow *>(m_osdObject->rootObject());
++    QScreen *screen = activeScreen();
++    if (!window || !screen || window->size().isEmpty()) {
++        return;
++    }
++    const int id = m_corona->screenPool()->idForScreen(screen);
++    const QRect available = id >= 0 ? m_corona->availableScreenRect(id) : screen->availableGeometry();
++    // the room a look leaves around what it draws, for its shadow
++    const int inset = window->property("shadowMargin").toInt();
++    const QPoint at = OsdPlacement::position(screen->geometry(), available, window->size(), m_osdConfigGroup.readEntry("Gap", 24), inset);
++    window->setPosition(at);
++    PlasmaShellWaylandIntegration::get(window)->setPosition(at);
++}
++
+ void Osd::hideOsd()
+ {
+     auto *rootObject = m_osdObject->rootObject();
+--- a/shell/osd.h
++++ b/shell/osd.h
+@@ -18,6 +18,7 @@ namespace PlasmaQuick
+ class SharedQmlEngine;
+ }
+ 
++class QScreen;
+ class QTimer;
+ class ShellCorona;
+ 
+@@ -60,6 +61,8 @@ private:
+ 
+     void showProgress(const QString &icon, const int percent, const int maximumPercent, const QString &additionalText = QString(), bool showOnMobile = true);
+     void showOsd();
++    void placeOsd();
++    QScreen *activeScreen() const;
+ 
+     ShellCorona *const m_corona;
+     PlasmaQuick::SharedQmlEngine *m_osdObject = nullptr;
+--- /dev/null
++++ b/shell/osdplacement.h
+@@ -0,0 +1,91 @@
++/*
++    SPDX-FileCopyrightText: 2026 Raye Linux
++
++    SPDX-License-Identifier: GPL-2.0-or-later
++*/
++
++#pragma once
++
++#include <QPoint>
++#include <QRect>
++#include <QSize>
++
++#include <algorithm>
++
++/**
++ * Where an on-screen display goes: against the panel, on the free part of
++ * the screen, `gap` away from the panel and centred along it. A panel at
++ * the bottom wins over the others; with no panel that keeps room (none,
++ * or one that hides) it sits at the bottom.
++ *
++ * Pure functions over the screen's geometry and its available area (the
++ * screen without the panels), in the same logical coordinates.
++ */
++namespace OsdPlacement
++{
++enum class Edge {
++    Bottom,
++    Top,
++    Left,
++    Right,
++};
++
++// the area the display may use: the available one when it makes sense
++inline QRect usable(const QRect &screen, const QRect &available)
++{
++    return available.isValid() && screen.contains(available) ? available : screen;
++}
++
++// the edge of the panel to sit against: the bottom whenever a panel keeps
++// room there (the taskbar, even with a dock on another edge), else the
++// edge where the panels keep the most room, else the bottom
++inline Edge panelEdge(const QRect &screen, const QRect &available)
++{
++    const QRect area = usable(screen, available);
++    if (screen.bottom() - area.bottom() > 0) {
++        return Edge::Bottom;
++    }
++    Edge edge = Edge::Bottom;
++    int most = 0;
++    const auto consider = [&](Edge e, int room) {
++        if (room > most) {
++            edge = e;
++            most = room;
++        }
++    };
++    consider(Edge::Top, area.top() - screen.top());
++    consider(Edge::Left, area.left() - screen.left());
++    consider(Edge::Right, screen.right() - area.right());
++    return edge;
++}
++
++// the top-left corner of a display of `size`; `gap` is counted from what
++// it draws, so the transparent `inset` around it is taken off
++inline QPoint position(const QRect &screen, const QRect &available, const QSize &size, int gap, int inset = 0)
++{
++    const QRect area = usable(screen, available);
++    const int g = std::max(0, gap - std::max(0, inset));
++    const int w = size.width();
++    const int h = size.height();
++    int x = area.x() + (area.width() - w) / 2;
++    int y = area.y() + (area.height() - h) / 2;
++    switch (panelEdge(screen, available)) {
++    case Edge::Bottom:
++        y = area.y() + area.height() - g - h;
++        break;
++    case Edge::Top:
++        y = area.y() + g;
++        break;
++    case Edge::Left:
++        x = area.x() + g;
++        break;
++    case Edge::Right:
++        x = area.x() + area.width() - g - w;
++        break;
++    }
++    // on the free area, its start first when it is too big for it
++    x = std::max(area.x(), std::min(x, area.x() + area.width() - w));
++    y = std::max(area.y(), std::min(y, area.y() + area.height() - h));
++    return {x, y};
++}
++}
+--- a/shell/raye-autotests/CMakeLists.txt
++++ b/shell/raye-autotests/CMakeLists.txt
+@@ -27,3 +27,11 @@ target_include_directories(tst_rayeheaptrim PRIVATE ..)
+ target_link_libraries(tst_rayeheaptrim PRIVATE Qt6::Test)
+ add_test(NAME rayeheaptrim COMMAND tst_rayeheaptrim)
+ set_tests_properties(rayeheaptrim PROPERTIES TIMEOUT 60)
++
++# osdplacement.h is header-only too: where the volume and brightness
++# displays go, for the panel on each edge and the usual screen sizes
++add_executable(tst_rayeosdplacement tst_rayeosdplacement.cpp)
++target_include_directories(tst_rayeosdplacement PRIVATE ..)
++target_link_libraries(tst_rayeosdplacement PRIVATE Qt6::Test)
++add_test(NAME rayeosdplacement COMMAND tst_rayeosdplacement)
++set_tests_properties(rayeosdplacement PROPERTIES TIMEOUT 60)
+--- /dev/null
++++ b/shell/raye-autotests/tst_rayeosdplacement.cpp
+@@ -0,0 +1,150 @@
++/*
++    SPDX-FileCopyrightText: 2026 Raye Linux
++
++    SPDX-License-Identifier: GPL-2.0-or-later
++*/
++
++#include "osdplacement.h"
++
++#include <QTest>
++
++using OsdPlacement::Edge;
++using namespace Qt::StringLiterals;
++
++Q_DECLARE_METATYPE(Edge)
++
++class RayeOsdPlacementTest : public QObject
++{
++    Q_OBJECT
++
++    static constexpr int panel = 48;
++    static constexpr int gap = 24;
++
++    // the screen without a panel of `panel` on `edge` (none: it hides)
++    static QRect available(const QRect &screen, const QString &edge)
++    {
++        if (edge == u"bottom")
++            return screen.adjusted(0, 0, 0, -panel);
++        if (edge == u"top")
++            return screen.adjusted(0, panel, 0, 0);
++        if (edge == u"left")
++            return screen.adjusted(panel, 0, 0, 0);
++        if (edge == u"right")
++            return screen.adjusted(0, 0, -panel, 0);
++        return screen;
++    }
++
++private Q_SLOTS:
++    void sitsAgainstThePanel_data()
++    {
++        QTest::addColumn<QRect>("screen");
++        QTest::addColumn<QString>("edge");
++        QTest::addColumn<QSize>("size");
++        QTest::addColumn<int>("inset");
++
++        // the Raye pill (192 x 48 with 24 of shadow room around it) and
++        // KDE's own (about 300 x 60, no room)
++        const QList<std::pair<QSize, int>> displays = {{QSize(240, 96), 24}, {QSize(300, 60), 0}};
++        const QList<QSize> modes = {QSize(1366, 768), QSize(1920, 1080), QSize(2560, 1440)};
++        const QList<qreal> scales = {1.0, 1.5};
++        const QStringList edges = {u"bottom"_s, u"top"_s, u"left"_s, u"right"_s, u"none"_s};
++        for (const QSize &mode : modes) {
++            for (qreal scale : scales) {
++                // logical size; the second screen of a pair starts at x 1920
++                const QSize logical(qRound(mode.width() / scale), qRound(mode.height() / scale));
++                for (int origin : {0, 1920}) {
++                    const QRect screen(QPoint(origin, 0), logical);
++                    for (const QString &edge : edges) {
++                        for (const auto &[size, inset] : displays) {
++                            QTest::addRow("%dx%d@%.1f+%d %s %dx%d", mode.width(), mode.height(), scale, origin, qPrintable(edge), size.width(),
++                                          size.height())
++                                << screen << edge << size << inset;
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    void sitsAgainstThePanel()
++    {
++        QFETCH(QRect, screen);
++        QFETCH(QString, edge);
++        QFETCH(QSize, size);
++        QFETCH(int, inset);
++
++        const QRect free = available(screen, edge);
++        const QRect osd(OsdPlacement::position(screen, free, size, gap, inset), size);
++        const int g = gap - inset;
++
++        // on the free part of the screen: never over the panel
++        QVERIFY2(free.contains(osd), qPrintable(QStringLiteral("%1 not in %2").arg(QDebug::toString(osd), QDebug::toString(free))));
++        // never over the middle of the screen, where KWin puts it
++        QVERIFY(!osd.contains(screen.center()));
++
++        if (edge == u"bottom" || edge == u"none") {
++            // just above the panel (or the bottom edge), centred across
++            QCOMPARE(free.y() + free.height() - (osd.y() + osd.height()), g);
++            QVERIFY(qAbs(osd.center().x() - free.center().x()) <= 1);
++            // lower than KWin's two thirds
++            QVERIFY(osd.center().y() > screen.y() + 2 * screen.height() / 3);
++        } else if (edge == u"top") {
++            QCOMPARE(osd.y() - free.y(), g);
++            QVERIFY(qAbs(osd.center().x() - free.center().x()) <= 1);
++        } else if (edge == u"left") {
++            QCOMPARE(osd.x() - free.x(), g);
++            QVERIFY(qAbs(osd.center().y() - free.center().y()) <= 1);
++        } else {
++            QCOMPARE(free.x() + free.width() - (osd.x() + osd.width()), g);
++            QVERIFY(qAbs(osd.center().y() - free.center().y()) <= 1);
++        }
++    }
++
++    void findsThePanel_data()
++    {
++        QTest::addColumn<QRect>("available");
++        QTest::addColumn<Edge>("edge");
++        const QRect screen(0, 0, 1920, 1080);
++        QTest::newRow("bottom") << available(screen, u"bottom"_s) << Edge::Bottom;
++        QTest::newRow("top") << available(screen, u"top"_s) << Edge::Top;
++        QTest::newRow("left") << available(screen, u"left"_s) << Edge::Left;
++        QTest::newRow("right") << available(screen, u"right"_s) << Edge::Right;
++        QTest::newRow("none") << screen << Edge::Bottom;
++        QTest::newRow("invalid") << QRect() << Edge::Bottom;
++        // two panels: the one at the bottom, whatever the other (a dock at
++        // the top, 56 px with its floating margin, over a 48 px taskbar:
++        // seen on 2026-12-10)
++        QTest::newRow("dock on top, taskbar") << screen.adjusted(0, 56, 0, -48) << Edge::Bottom;
++        QTest::newRow("thick left, bottom") << screen.adjusted(64, 0, 0, -48) << Edge::Bottom;
++        // without one at the bottom, the one that keeps the most room
++        QTest::newRow("top and thicker left") << screen.adjusted(64, 48, 0, 0) << Edge::Left;
++        QTest::newRow("left and right") << screen.adjusted(48, 0, -48, 0) << Edge::Left;
++    }
++
++    void findsThePanel()
++    {
++        QFETCH(QRect, available);
++        QFETCH(Edge, edge);
++        QCOMPARE(OsdPlacement::panelEdge(QRect(0, 0, 1920, 1080), available), edge);
++    }
++
++    void aWrongAreaFallsBackToTheScreen()
++    {
++        // an available area off the screen (a stale one, after a screen
++        // went away) is not used
++        const QRect screen(0, 0, 1920, 1080);
++        const QPoint at = OsdPlacement::position(screen, QRect(1920, 0, 1920, 1032), QSize(300, 60), gap);
++        QCOMPARE(at, QPoint(810, 1080 - gap - 60));
++    }
++
++    void tooBigStaysOnTheScreen()
++    {
++        const QRect screen(0, 0, 800, 600);
++        const QPoint at = OsdPlacement::position(screen, screen.adjusted(0, 0, 0, -48), QSize(900, 700), gap);
++        QCOMPARE(at, QPoint(0, 0));
++    }
++};
++
++QTEST_GUILESS_MAIN(RayeOsdPlacementTest)
++
++#include "tst_rayeosdplacement.moc"
