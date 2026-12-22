@@ -23,6 +23,16 @@ rebuild what a patch touches.
 
     pytest tests/
 
+## Packages and help
+
+Packages: Raye's versions of `plasma-workspace`, `plasma-desktop`, `konsole` and `dolphin`.
+Every published file is also in [package-files](https://github.com/Raye-Linux/package-files/releases).
+
+- Where everything is: [the map of Raye's repositories](https://github.com/Raye-Linux)
+- Send a change: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Ask a question: `#development` on [Discord](https://discord.gg/rayelinux)
+- Report a bug: [an issue here](https://github.com/Raye-Linux/desktop/issues)
+
 ## License
 
 GPL-2.0, like the desktop it patches (`LICENSE`).
