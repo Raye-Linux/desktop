@@ -6,7 +6,7 @@ instead of Plasma's Create New, Icons and Desktop and Wallpaper. A right
 click on an icon is the Folder view's own menu and does not change.
 
 New accounts get it from the default layout, older ones once from an
-update script. A menu the person chose stays, and so does Plasma's in
+update script. A menu the person chose or changed stays, and so does Plasma's in
 KDE Plasma (standard), which has its own layout and skips the raye_
 update scripts.
 
@@ -66,7 +66,7 @@ in 0003 and 0004.
      static QString shellInstalled()
      {
          return u"__present['/usr/share/raye/taskbar/sync.js'] = true;"_s;
-@@ -99,6 +109,37 @@
+@@ -99,6 +109,46 @@
          QCOMPARE(run(taskbarMenu(), QString(), u"__action('1', 'raye-taskbar-pins')"_s), QString());
      }
  
@@ -83,6 +83,15 @@ in 0003 and 0004.
 +        const QString scene = shellInstalled() + desktopAction(u"RightButton;NoModifier"_s, u"org.kde.applauncher"_s);
 +        QCOMPARE(run(desktopMenu(), scene, u"__action('0', 'RightButton;NoModifier')"_s), u"org.kde.applauncher"_s);
 +        QCOMPARE(run(desktopMenu(), scene, u"__action('0', 'MiddleButton;NoModifier')"_s), QString());
++    }
++
++    void aPlasmaMenuWithOwnEntriesStays()
++    {
++        // somebody turned "Add widgets" on in Plasma's menu: the choice is in
++        // a group of its own under the button
++        const QString scene = shellInstalled() + desktopAction(u"RightButton;NoModifier"_s, u"org.kde.contextmenu"_s)
++            + u"ConfigFile(ConfigFile(ConfigFile('plasma-org.kde.plasma.desktop-appletsrc', 'ActionPlugins'), '0'), 'RightButton;NoModifier').writeEntry('add widgets', 'true');"_s;
++        QCOMPARE(run(desktopMenu(), scene, u"__action('0', 'RightButton;NoModifier')"_s), u"org.kde.contextmenu"_s);
 +    }
 +
 +    void otherMouseActionsOfTheDesktopStay()
@@ -127,7 +136,7 @@ in 0003 and 0004.
  var all = desktops();
 --- /dev/null
 +++ b/desktoppackage/contents/updates/raye_desktop_menu.js
-@@ -0,0 +1,23 @@
+@@ -0,0 +1,24 @@
 +// The desktop's right-click menu is Raye's, for the accounts made before the
 +// default layout set it. Plasma runs this once per account; it shows from
 +// the next session on. KDE Plasma (standard) skips the raye_ scripts.
@@ -146,8 +155,9 @@ in 0003 and 0004.
 +        desktopActions.writeEntry("MiddleButton;NoModifier", "org.kde.paste");
 +        desktopActions.writeEntry("wheel:Vertical;ControlModifier", "org.raye.desktopmenu");
 +        desktopActions.writeEntry("RightButton;NoModifier", "org.raye.desktopmenu");
-+    } else if (own === "org.kde.contextmenu") {
-+        // a menu the person chose, or a button they emptied, stays as it is
++    } else if (own === "org.kde.contextmenu" && ConfigFile(desktopActions, "RightButton;NoModifier").keyList.length === 0) {
++        // a menu the person chose, Plasma's with entries they turned on or
++        // off (kept in that group), or a button they emptied stays as it is
 +        desktopActions.writeEntry("RightButton;NoModifier", "org.raye.desktopmenu");
 +    }
 +}
