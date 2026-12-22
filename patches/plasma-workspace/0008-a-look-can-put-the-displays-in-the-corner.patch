@@ -1,0 +1,85 @@
+Subject: A look can put the on-screen displays in the top left corner
+
+The Windows 10 look shows the volume and brightness at the top left of the
+screen, not against the panel. A look asks for it with a property,
+corner: "topLeft"; without it nothing changes.
+
+Reason: a look-and-feel package cannot do it. On Wayland only plasmashell
+can send the display's position to KWin (see 0007).
+
+--- a/shell/osd.cpp
++++ b/shell/osd.cpp
+@@ -362,7 +362,8 @@
+     const QRect available = id >= 0 ? m_corona->availableScreenRect(id) : screen->availableGeometry();
+     // the room a look leaves around what it draws, for its shadow
+     const int inset = window->property("shadowMargin").toInt();
+-    const QPoint at = OsdPlacement::position(screen->geometry(), available, window->size(), m_osdConfigGroup.readEntry("Gap", 24), inset);
++    const QString corner = window->property("corner").toString();
++    const QPoint at = OsdPlacement::forLook(corner, screen->geometry(), available, window->size(), m_osdConfigGroup.readEntry("Gap", 24), inset);
+     window->setPosition(at);
+     PlasmaShellWaylandIntegration::get(window)->setPosition(at);
+ }
+--- a/shell/osdplacement.h
++++ b/shell/osdplacement.h
+@@ -9,6 +9,7 @@
+ #include <QPoint>
+ #include <QRect>
+ #include <QSize>
++#include <QString>
+ 
+ #include <algorithm>
+ 
+@@ -88,4 +89,18 @@
+     y = std::max(area.y(), std::min(y, area.y() + area.height() - h));
+     return {x, y};
+ }
++
++// for a look that wants the corner: 50 px in and 60 px down from the free
++// area's top left, counted from what the display draws
++inline QPoint topLeft(const QRect &screen, const QRect &available, int inset = 0)
++{
++    const int room = std::max(0, inset);
++    return usable(screen, available).topLeft() + QPoint(std::max(0, 50 - room), std::max(0, 60 - room));
++}
++
++// where the look asks for it; without a corner, against the panel as before
++inline QPoint forLook(const QString &corner, const QRect &screen, const QRect &available, const QSize &size, int gap, int inset = 0)
++{
++    return corner == QLatin1String("topLeft") ? topLeft(screen, available, inset) : position(screen, available, size, gap, inset);
++}
+ }
+--- a/shell/raye-autotests/tst_rayeosdplacement.cpp
++++ b/shell/raye-autotests/tst_rayeosdplacement.cpp
+@@ -77,6 +77,14 @@
+         const QRect osd(OsdPlacement::position(screen, free, size, gap, inset), size);
+         const int g = gap - inset;
+ 
++        // a look that asks for no corner, or an unknown one, changes nothing
++        QCOMPARE(OsdPlacement::forLook(QString(), screen, free, size, gap, inset), osd.topLeft());
++        QCOMPARE(OsdPlacement::forLook(u"middle"_s, screen, free, size, gap, inset), osd.topLeft());
++        // the corner of this screen, whatever its place and its panel
++        const QRect corner(OsdPlacement::forLook(u"topLeft"_s, screen, free, size, gap, inset), size);
++        QCOMPARE(corner.topLeft() - free.topLeft(), QPoint(50 - inset, 60 - inset));
++        QVERIFY(free.contains(corner));
++
+         // on the free part of the screen: never over the panel
+         QVERIFY2(free.contains(osd), qPrintable(QStringLiteral("%1 not in %2").arg(QDebug::toString(osd), QDebug::toString(free))));
+         // never over the middle of the screen, where KWin puts it
+@@ -137,6 +145,17 @@
+         QCOMPARE(at, QPoint(810, 1080 - gap - 60));
+     }
+ 
++    void topLeftCorner()
++    {
++        const QRect screen(1920, 0, 1920, 1080);
++        // the shadow's room is taken off; the panel's edge pushes it in
++        QCOMPARE(OsdPlacement::topLeft(screen, available(screen, u"bottom"_s), 24), QPoint(1946, 36));
++        QCOMPARE(OsdPlacement::topLeft(screen, available(screen, u"top"_s), 24), QPoint(1946, 84));
++        QCOMPARE(OsdPlacement::topLeft(screen, available(screen, u"left"_s)), QPoint(2018, 60));
++        // more room than the distance: never off the screen
++        QCOMPARE(OsdPlacement::topLeft(screen, QRect(), 80), QPoint(1920, 0));
++    }
++
+     void tooBigStaysOnTheScreen()
+     {
+         const QRect screen(0, 0, 800, 600);
