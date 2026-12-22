@@ -1,0 +1,153 @@
+Subject: the desktop's right-click menu is Raye's
+
+View, Sort by, Refresh, Paste, Undo, New, Display settings, Personalize
+and Open in Terminal, from the org.raye.desktopmenu plugin of raye-shell,
+instead of Plasma's Create New, Icons and Desktop and Wallpaper. A right
+click on an icon is the Folder view's own menu and does not change.
+
+New accounts get it from the default layout, older ones once from an
+update script. A menu the person chose stays, and so does Plasma's in
+KDE Plasma (standard), which has its own layout and skips the raye_
+update scripts.
+
+The defaults file keeps org.kde.contextmenu: the standard session reads
+it too.
+
+Reason: the layout and the update scripts are files of this package, as
+in 0003 and 0004.
+
+--- a/desktoppackage/autotests/CMakeLists.txt
++++ b/desktoppackage/autotests/CMakeLists.txt
+@@ -23,7 +23,8 @@
+ target_link_libraries(tst_rayeupdates PRIVATE Qt6::Test Qt6::Qml)
+ target_compile_definitions(tst_rayeupdates PRIVATE
+     RAYE_LAYOUT_MOCK="${CMAKE_CURRENT_SOURCE_DIR}/layout-mock.js"
+-    RAYE_UPDATE_TASKBAR_MENU="${CMAKE_CURRENT_SOURCE_DIR}/../contents/updates/raye_taskbar_menu.js")
++    RAYE_UPDATE_TASKBAR_MENU="${CMAKE_CURRENT_SOURCE_DIR}/../contents/updates/raye_taskbar_menu.js"
++    RAYE_UPDATE_DESKTOP_MENU="${CMAKE_CURRENT_SOURCE_DIR}/../contents/updates/raye_desktop_menu.js")
+ add_test(NAME rayeupdates COMMAND tst_rayeupdates)
+ set_tests_properties(rayeupdates PROPERTIES
+     TIMEOUT 60
+--- a/desktoppackage/autotests/tst_rayelayout.cpp
++++ b/desktoppackage/autotests/tst_rayelayout.cpp
+@@ -114,6 +114,16 @@
+         QCOMPARE(run(withTheShell(), u"__action('1', 'raye-taskbar-pins')"_s), u"org.raye.taskbarpins"_s);
+     }
+ 
++    void theDesktopMenuIsRayesWhenTheShellIsInstalled()
++    {
++        // 0 is Plasma::Containment::Type::Desktop; the group replaces the
++        // package's defaults, so it holds all of them
++        QCOMPARE(run(withTheShell(), u"__action('0', 'RightButton;NoModifier')"_s), u"org.raye.desktopmenu"_s);
++        QCOMPARE(run(withTheShell(), u"__action('0', 'MiddleButton;NoModifier')"_s), u"org.kde.paste"_s);
++        QCOMPARE(run(withTheShell(), u"__action('0', 'wheel:Vertical;ControlModifier')"_s), u"org.raye.desktopmenu"_s);
++        QCOMPARE(run(u"__scene(['org.kde.plasma.folder']);"_s, u"__action('0', 'RightButton;NoModifier')"_s), QString());
++    }
++
+     void withoutTheRayeShellTheTaskbarKeepsPlasmasMenu()
+     {
+         // no guard file: the layout must not point the menu at a plugin that
+--- a/desktoppackage/autotests/tst_rayeupdates.cpp
++++ b/desktoppackage/autotests/tst_rayeupdates.cpp
+@@ -56,6 +56,16 @@
+         return QStringLiteral(RAYE_UPDATE_TASKBAR_MENU);
+     }
+ 
++    static QString desktopMenu()
++    {
++        return QStringLiteral(RAYE_UPDATE_DESKTOP_MENU);
++    }
++
++    static QString desktopAction(const QString &trigger, const QString &plugin)
++    {
++        return u"ConfigFile(ConfigFile('plasma-org.kde.plasma.desktop-appletsrc', 'ActionPlugins'), '0').writeEntry('%1', '%2');"_s.arg(trigger, plugin);
++    }
++
+     static QString shellInstalled()
+     {
+         return u"__present['/usr/share/raye/taskbar/sync.js'] = true;"_s;
+@@ -99,6 +109,37 @@
+         QCOMPARE(run(taskbarMenu(), QString(), u"__action('1', 'raye-taskbar-pins')"_s), QString());
+     }
+ 
++    void anOlderAccountGetsTheRayeDesktopMenuAndKeepsTheRest()
++    {
++        // no group yet: once there is one, the package's defaults are not read
++        QCOMPARE(run(desktopMenu(), shellInstalled(), u"__action('0', 'RightButton;NoModifier')"_s), u"org.raye.desktopmenu"_s);
++        QCOMPARE(run(desktopMenu(), shellInstalled(), u"__action('0', 'MiddleButton;NoModifier')"_s), u"org.kde.paste"_s);
++        QCOMPARE(run(desktopMenu(), shellInstalled(), u"__action('0', 'wheel:Vertical;ControlModifier')"_s), u"org.raye.desktopmenu"_s);
++    }
++
++    void aDesktopMenuThePersonChoseStays()
++    {
++        const QString scene = shellInstalled() + desktopAction(u"RightButton;NoModifier"_s, u"org.kde.applauncher"_s);
++        QCOMPARE(run(desktopMenu(), scene, u"__action('0', 'RightButton;NoModifier')"_s), u"org.kde.applauncher"_s);
++        QCOMPARE(run(desktopMenu(), scene, u"__action('0', 'MiddleButton;NoModifier')"_s), QString());
++    }
++
++    void otherMouseActionsOfTheDesktopStay()
++    {
++        // Plasma's menu gives way; a middle click that was turned off stays off
++        QString scene = shellInstalled() + desktopAction(u"RightButton;NoModifier"_s, u"org.kde.contextmenu"_s);
++        QCOMPARE(run(desktopMenu(), scene, u"__action('0', 'RightButton;NoModifier')"_s), u"org.raye.desktopmenu"_s);
++        QCOMPARE(run(desktopMenu(), scene, u"__action('0', 'MiddleButton;NoModifier')"_s), QString());
++        // and so does a right button that was emptied
++        scene = shellInstalled() + desktopAction(u"MiddleButton;NoModifier"_s, u"org.kde.paste"_s);
++        QCOMPARE(run(desktopMenu(), scene, u"__action('0', 'RightButton;NoModifier')"_s), QString());
++    }
++
++    void withoutTheRayeShellTheDesktopKeepsPlasmasMenu()
++    {
++        QCOMPARE(run(desktopMenu(), QString(), u"__action('0', 'RightButton;NoModifier')"_s), QString());
++    }
++
+     void nothingIsWrittenUnderAContainmentId()
+     {
+         // 🚨 The containment id has to be pushed past 1 for this to mean
+--- a/desktoppackage/contents/layout.js
++++ b/desktoppackage/contents/layout.js
+@@ -14,6 +14,18 @@
+ // existing accounts must also get goes in contents/updates/, which Plasma
+ // runs once per account and records in kdeglobals [Updates] performed.
+ 
++// Right-click on the desktop: Raye's menu (View, Sort by, Refresh, Paste,
++// Undo, New, Display settings, Personalize, Open in Terminal). Once this
++// group exists libplasma reads none of the package's defaults for the
++// desktop, so all of them are written. First thing here: Plasma reads it
++// when a desktop is made. The menu comes with raye-shell, as sync.js does.
++if (fileExists("/usr/share/raye/taskbar/sync.js")) {
++    var desktopActions = ConfigFile(ConfigFile("plasma-org.kde.plasma.desktop-appletsrc", "ActionPlugins"), "0");
++    desktopActions.writeEntry("RightButton;NoModifier", "org.raye.desktopmenu");
++    desktopActions.writeEntry("MiddleButton;NoModifier", "org.kde.paste");
++    desktopActions.writeEntry("wheel:Vertical;ControlModifier", "org.raye.desktopmenu");
++}
++
+ var wallpaper = "file:///usr/share/wallpapers/Raye/";
+ 
+ var all = desktops();
+--- /dev/null
++++ b/desktoppackage/contents/updates/raye_desktop_menu.js
+@@ -0,0 +1,23 @@
++// The desktop's right-click menu is Raye's, for the accounts made before the
++// default layout set it. Plasma runs this once per account; it shows from
++// the next session on. KDE Plasma (standard) skips the raye_ scripts.
++//
++// 0 is Plasma::Containment::Type::Desktop. An account that never changed a
++// mouse action of the desktop has no such group and reads this package's
++// defaults, all of them or none: so all of them are written.
++
++if (fileExists("/usr/share/raye/taskbar/sync.js")) {
++    var desktopActions = ConfigFile(ConfigFile("plasma-org.kde.plasma.desktop-appletsrc", "ActionPlugins"), "0");
++    var own = desktopActions.readEntry("RightButton;NoModifier", "");
++    var middle = desktopActions.readEntry("MiddleButton;NoModifier", "");
++    var wheel = desktopActions.readEntry("wheel:Vertical;ControlModifier", "");
++
++    if (own === "" && middle === "" && wheel === "") {
++        desktopActions.writeEntry("MiddleButton;NoModifier", "org.kde.paste");
++        desktopActions.writeEntry("wheel:Vertical;ControlModifier", "org.raye.desktopmenu");
++        desktopActions.writeEntry("RightButton;NoModifier", "org.raye.desktopmenu");
++    } else if (own === "org.kde.contextmenu") {
++        // a menu the person chose, or a button they emptied, stays as it is
++        desktopActions.writeEntry("RightButton;NoModifier", "org.raye.desktopmenu");
++    }
++}
