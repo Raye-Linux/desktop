@@ -1,0 +1,120 @@
+Subject: a Raye look may paint the taskbar itself
+
+Plasma draws the panel with the desktop theme's picture, in the colour
+of the colour scheme. A look that needs more than a flat colour, the
+Windows 7 look with its blue glass and light line, had no place to draw
+it: the theme repository keeps look code out of the desktop theme, so
+that Raye's own shell can use the same painter later.
+
+The panel view now loads RayeBar.qml next to itself. That file asks
+Raye's shell library (org.raye.shell) whether the look paints the bar
+(ShellTokens.barPainted) and, only then, makes its BarBackground. While
+that bar is really drawn the theme's four pictures are made invisible;
+they stay in the view, so the panel's shape and margins are unchanged.
+
+Every other case draws exactly as before: a look that does not ask, a
+panel with no background, and a system where the library is missing or
+older (RayeBar.qml then fails to load, the Loader stays empty and the
+pictures keep their opacity). Panel.qml itself imports nothing of Raye.
+
+The bar is see-through only while the panel is in its translucent state
+and blur can be had (compositor and "Transparency effects"); otherwise
+BarBackground draws its opaque version.
+
+Reason: this cannot be done outside the source. The panel's background
+is drawn by the shell package's own view; an applet cannot reach behind
+its neighbours, and a desktop theme picture cannot follow the look.
+
+--- a/desktoppackage/contents/views/Panel.qml
++++ b/desktoppackage/contents/views/Panel.qml
+@@ -149,6 +149,7 @@
+     KSvg.FrameSvgItem {
+         id: translucentItem
+         visible: root.floatingness === 0 && root.panelOpacity !== 1
++        opacity: root.rayeBarShown ? 0 : 1
+         enabledBorders: panel.enabledBorders
+         anchors.fill: floatingTranslucentItem
+         imagePath: containment?.plasmoid?.backgroundHints === PlasmaCore.Types.NoBackground ? "" : "widgets/panel-background"
+@@ -156,6 +157,7 @@
+     KSvg.FrameSvgItem {
+         id: floatingTranslucentItem
+         visible: root.floatingness !== 0 && root.panelOpacity !== 1
++        opacity: root.rayeBarShown ? 0 : 1
+         x: root.rightEdge ? root.fixedLeftFloatingPadding + root.fixedRightFloatingPadding * (1 - root.floatingness) : root.leftFloatingPadding
+         y: root.bottomEdge ? root.fixedTopFloatingPadding + root.fixedBottomFloatingPadding * (1 - root.floatingness) : root.topFloatingPadding
+         width: root.verticalPanel ? panel.thickness : parent.width - root.leftFloatingPadding - root.rightFloatingPadding
+@@ -166,19 +168,35 @@
+     KSvg.FrameSvgItem {
+         id: floatingOpaqueItem
+         visible: root.floatingness !== 0 && root.panelOpacity !== 0
+-        opacity: root.panelOpacity
++        opacity: root.rayeBarShown ? 0 : root.panelOpacity
+         anchors.fill: floatingTranslucentItem
+         imagePath: containment?.plasmoid?.backgroundHints === PlasmaCore.Types.NoBackground ? "" : "solid/widgets/panel-background"
+     }
+     KSvg.FrameSvgItem {
+         id: opaqueItem
+         visible: root.panelOpacity !== 0 && root.floatingness === 0
+-        opacity: root.panelOpacity
++        opacity: root.rayeBarShown ? 0 : root.panelOpacity
+         enabledBorders: panel.enabledBorders
+         anchors.fill: floatingTranslucentItem
+         imagePath: containment?.plasmoid?.backgroundHints === PlasmaCore.Types.NoBackground ? "" : "solid/widgets/panel-background"
+     }
+ 
++    // Raye: a look may paint the bar itself. RayeBar.qml needs Raye's shell
++    // library; without it, or when the look does not ask, nothing is loaded
++    // and the pictures above are drawn as upstream.
++    Loader {
++        id: rayeBar
++        objectName: "rayeBar"
++        anchors.fill: floatingTranslucentItem
++        source: "RayeBar.qml"
++        onLoaded: {
++            item.edge = Qt.binding(() => root.rightEdge ? "right" : root.bottomEdge ? "bottom" : root.verticalPanel ? "left" : "top");
++            item.translucent = Qt.binding(() => root.panelOpacity !== 1 && root.hasCompositing);
++        }
++    }
++    readonly property bool rayeBarShown: rayeBar.status === Loader.Ready && rayeBar.item.painted
++        && containment?.plasmoid?.backgroundHints !== PlasmaCore.Types.NoBackground
++
+     Keys.onEscapePressed: {
+         root.parent.focus = false
+     }
+--- a/desktoppackage/contents/views/RayeBar.qml
++++ b/desktoppackage/contents/views/RayeBar.qml
+@@ -0,0 +1,34 @@
++/*
++    SPDX-FileCopyrightText: 2026 Raye Linux
++
++    SPDX-License-Identifier: GPL-2.0-or-later
++*/
++
++// The bar as a Raye look paints it. Panel.qml loads this file; when Raye's
++// shell library is not installed it fails to load and the panel keeps the
++// desktop theme's picture.
++import QtQuick
++import org.raye.shell
++
++Item {
++    id: bar
++
++    property string edge: "bottom"
++    // the panel is in its see-through state
++    property bool translucent: false
++    // the look asks to paint the bar
++    readonly property bool painted: ShellTokens.barPainted
++
++    BlurBehind {
++        id: blur
++    }
++
++    Loader {
++        anchors.fill: parent
++        active: bar.painted
++        sourceComponent: BarBackground {
++            edge: bar.edge
++            frosted: bar.translucent && blur.available
++        }
++    }
++}
