@@ -1,5 +1,7 @@
 Description: no automatic capitals unless the program asks for them
-Origin: backport, KDE plasma-keyboard 6.7 (inputlisteneritem.cpp)
+Author: Devin Lin (KDE)
+Origin: backport, https://invent.kde.org/plasma/plasma-keyboard/-/commit/05cb6f14e33d4a68721bfc4ab561988ca3f567c6 (its line for capitals only)
+Applied-Upstream: 6.7.0
 ---
 --- a/src/inputlisteneritem.cpp
 +++ b/src/inputlisteneritem.cpp
