@@ -1,0 +1,14 @@
+Description: no automatic capitals unless the program asks for them
+Origin: backport, KDE plasma-keyboard 6.7 (inputlisteneritem.cpp)
+---
+--- a/src/inputlisteneritem.cpp
++++ b/src/inputlisteneritem.cpp
+@@ -176,7 +176,7 @@
+         if (imHints & InputPlugin::content_hint_password) {
+             qtHints |= Qt::ImhSensitiveData;
+         }
+-        if ((imHints & InputPlugin::content_hint_auto_capitalization)) {
++        if ((imHints & InputPlugin::content_hint_auto_capitalization) == 0) {
+             qtHints |= Qt::ImhNoAutoUppercase;
+         }
+         // if (imHints & InputPlugin::content_hint_titlecase) { }
