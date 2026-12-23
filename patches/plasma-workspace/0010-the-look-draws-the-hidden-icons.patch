@@ -1,0 +1,268 @@
+Subject: The look draws the hidden icons and their arrow
+
+The popup of the hidden icons was a 24 grid unit square with a heading, a
+pin and the name under every icon, the same in every look. In the systems
+Raye's looks remind of it is a small grid of icons, close to the taskbar,
+and its arrow and surface are different in each.
+
+RayeTray.qml asks Raye's shell library (org.raye.shell, TrayLook) for the
+size of a cell, the gap to the taskbar, the surface, the highlight, the
+arrow and an optional strip under the icons. The icons, their order, their
+menus, dragging and the keyboard stay Plasma's. An applet opened from the
+popup keeps Plasma's page with its heading.
+
+No look is named here: what each one draws is decided in the theme
+repository. Where the library is missing or older, RayeTray.qml does not
+load and everything stays upstream's.
+
+Reason: a Plasma theme can only change the picture behind the popup. Its
+size, the names under the icons and the arrow are fixed in the applet's
+own QML, which is compiled into the applet.
+
+--- a/applets/systemtray/CMakeLists.txt
++++ b/applets/systemtray/CMakeLists.txt
+@@ -62,6 +62,7 @@
+         qml/ItemLoader.qml
+         qml/PlasmoidItem.qml
+         qml/PulseAnimation.qml
++        qml/RayeTray.qml
+         qml/RayeTrayMetrics.qml
+         qml/SystemTrayState.qml
+         qml/CompactApplet.qml
+--- a/applets/systemtray/qml/AbstractItem.qml
++++ b/applets/systemtray/qml/AbstractItem.qml
+@@ -139,7 +139,7 @@
+ 
+             property alias container: abstractItem
+             property alias inVisibleLayout: abstractItem.inVisibleLayout
+-            readonly property int size: abstractItem.inVisibleLayout ? root.itemSize : Kirigami.Units.iconSizes.medium
++            readonly property int size: abstractItem.inVisibleLayout || root.rayeTray ? root.itemSize : Kirigami.Units.iconSizes.medium
+ 
+             Layout.alignment: Qt.AlignHCenter | Qt.AlignVCenter
+             implicitWidth: root.vertical && abstractItem.inVisibleLayout ? abstractItem.width : size
+@@ -151,7 +151,7 @@
+             Layout.fillWidth: true
+             maximumLineCount: abstractItem.maxTextLines
+ 
+-            visible: abstractItem.inHiddenLayout
++            visible: abstractItem.inHiddenLayout && !root.rayeTray
+ 
+             verticalAlignment: Text.AlignVCenter
+             elide: Text.ElideRight
+--- a/applets/systemtray/qml/ExpandedRepresentation.qml
++++ b/applets/systemtray/qml/ExpandedRepresentation.qml
+@@ -18,8 +18,13 @@
+ Item {
+     id: popup
+ 
+-    Layout.minimumWidth: Kirigami.Units.gridUnit * 24
+-    Layout.minimumHeight: Kirigami.Units.gridUnit * 24
++    // Raye: the hidden icons alone are a small grid of icons, no heading
++    readonly property bool iconsOnly: root.rayeTray !== null && !systemTrayState.activeApplet
++
++    Layout.minimumWidth: iconsOnly ? Math.max(hiddenItemsView.gridWidth, rayeFooter.active ? rayeFooter.implicitWidth : 0) : Kirigami.Units.gridUnit * 24
++    Layout.minimumHeight: iconsOnly ? hiddenItemsView.gridHeight + rayeFooter.height : Kirigami.Units.gridUnit * 24
++    Layout.maximumWidth: iconsOnly ? Layout.minimumWidth : Number.POSITIVE_INFINITY
++    Layout.maximumHeight: iconsOnly ? Layout.minimumHeight : Number.POSITIVE_INFINITY
+ 
+     property alias hiddenLayout: hiddenItemsView.layout
+     property alias plasmoidContainer: container
+@@ -27,6 +32,7 @@
+     // Header
+     PlasmaExtras.PlasmoidHeading {
+         id: plasmoidHeading
++        visible: !popup.iconsOnly
+         anchors {
+             top: parent.top
+             left: parent.left
+@@ -44,11 +50,12 @@
+         anchors.fill: parent
+         // TODO: remove this so the scrollview fully touches the header;
+         // add top padding internally
+-        spacing: plasmoidHeading.bottomPadding
++        spacing: popup.iconsOnly ? 0 : plasmoidHeading.bottomPadding
+ 
+         // Header content layout
+         RowLayout {
+             id: trayHeading
++            visible: !popup.iconsOnly
+             Layout.fillWidth: true
+ 
+             PlasmaComponents.ToolButton {
+@@ -267,9 +274,11 @@
+         // Grid view of all available items
+         HiddenItemsView {
+             id: hiddenItemsView
+-            Layout.fillWidth: true
++            Layout.fillWidth: !popup.iconsOnly
++            Layout.preferredWidth: popup.iconsOnly ? gridWidth : -1
++            Layout.alignment: Qt.AlignHCenter
+             Layout.fillHeight: true
+-            Layout.topMargin: Kirigami.Units.smallSpacing
++            Layout.topMargin: popup.iconsOnly ? 0 : Kirigami.Units.smallSpacing
+             visible: !systemTrayState.activeApplet
+ 
+             KeyNavigation.up: pinButton
+@@ -282,6 +291,17 @@
+             }
+         }
+ 
++        // Raye: what a look puts under the icons (a link to the settings)
++        Loader {
++            id: rayeFooter
++            Layout.fillWidth: true
++            Layout.preferredHeight: active ? implicitHeight : 0
++            visible: active
++            active: popup.iconsOnly && root.rayeTray.footer !== null
++            sourceComponent: root.rayeTray?.footer ?? null
++            onLoaded: item.entry = Qt.binding(() => root.plasmoid.internalAction("configure"))
++        }
++
+         // Container for currently visible item
+         PlasmoidPopupsContainer {
+             id: container
+--- a/applets/systemtray/qml/ExpanderArrow.qml
++++ b/applets/systemtray/qml/ExpanderArrow.qml
+@@ -52,7 +52,22 @@
+         }
+     }
+ 
++    // Raye: the arrow of the look
++    Loader {
++        id: rayeArrow
++        anchors.fill: parent
++        sourceComponent: root.rayeTray?.arrow ?? null
++        onLoaded: {
++            item.expanded = Qt.binding(() => systemTrayState.expanded);
++            item.hovered = Qt.binding(() => tooltip.containsMouse);
++            item.edge = Qt.binding(() => Plasmoid.location === PlasmaCore.Types.TopEdge ? "top"
++                                       : Plasmoid.location === PlasmaCore.Types.LeftEdge ? "left"
++                                       : Plasmoid.location === PlasmaCore.Types.RightEdge ? "right" : "bottom");
++        }
++    }
++
+     Kirigami.Icon {
++        visible: rayeArrow.item === null
+         anchors.fill: parent
+ 
+         rotation: systemTrayState.expanded ? 180 : 0
+@@ -82,6 +97,7 @@
+     }
+ 
+     Kirigami.Icon {
++        visible: rayeArrow.item === null
+         anchors.fill: parent
+ 
+         rotation: systemTrayState.expanded ? 0 : -180
+--- a/applets/systemtray/qml/HiddenItemsView.qml
++++ b/applets/systemtray/qml/HiddenItemsView.qml
+@@ -18,13 +18,19 @@
+ 
+     property alias layout: hiddenTasks
+ 
++    // Raye: a square grid of icons without names, as wide as it is tall
++    readonly property int cell: root.rayeTray?.cellSize ?? 0
++    readonly property int gridColumns: Math.max(1, Math.min(hiddenTasks.count, Math.max(root.rayeTray?.columns ?? 1, Math.ceil(Math.sqrt(hiddenTasks.count)))))
++    readonly property int gridWidth: gridColumns * cell
++    readonly property int gridHeight: Math.max(1, Math.ceil(hiddenTasks.count / gridColumns)) * cell
++
+     hoverEnabled: true
+     background: null
+ 
+     GridView {
+         id: hiddenTasks
+ 
+-        readonly property int columns: 2
++        readonly property int columns: hiddenTasksView.cell > 0 ? hiddenTasksView.gridColumns : 2
+         readonly property int minimumColumns: 4
+ 
+         // Keep these in sync with ItemLoader.qml
+@@ -41,11 +47,16 @@
+             text: i18nc("Some letters with tall characters, ascenders, descenders, etc", "AILlmyjgGJP")
+         }
+ 
+-        cellWidth: Math.floor(hiddenTasksView.availableWidth / columns)
+-        cellHeight: delegateHeight
++        cellWidth: hiddenTasksView.cell > 0 ? hiddenTasksView.cell : Math.floor(hiddenTasksView.availableWidth / columns)
++        cellHeight: hiddenTasksView.cell > 0 ? hiddenTasksView.cell : delegateHeight
++        interactive: hiddenTasksView.cell === 0
+ 
+         currentIndex: -1
+-        highlight: PlasmaExtras.Highlight {}
++        highlight: root.rayeTray?.highlight ?? plasmaHighlight
++        Component {
++            id: plasmaHighlight
++            PlasmaExtras.Highlight {}
++        }
+         highlightMoveDuration: 0
+ 
+         pixelAligned: true
+--- /dev/null
++++ b/applets/systemtray/qml/RayeTray.qml
+@@ -0,0 +1,12 @@
++/*
++    SPDX-FileCopyrightText: 2026 techoraye <techoraye@users.noreply.github.com>
++
++    SPDX-License-Identifier: LGPL-2.0-or-later
++*/
++
++// The arrow and the popup of the hidden icons as Raye's shell library
++// draws them for the look in use. Loaded by main.qml; where the library
++// is missing or older this file does not load and all stays upstream's.
++import org.raye.shell
++
++TrayLook {}
+--- a/applets/systemtray/qml/main.qml
++++ b/applets/systemtray/qml/main.qml
+@@ -35,6 +35,13 @@
+ 
+     readonly property alias hiddenModel: hiddenModel
+ 
++    // Raye: how the look draws the arrow and the hidden icons, null without Raye's shell library
++    readonly property Item rayeTray: rayeTrayLoader.item
++    Loader {
++        id: rayeTrayLoader
++        source: "RayeTray.qml"
++    }
++
+     Component.onCompleted: {
+         // We need all the plasmoiditems to be there for correct working of shortcuts.
+         // Instantiators create the plasmoiditems: ensure this is done after
+@@ -291,7 +298,7 @@
+                 default:
+                     return Qt.TopEdge
+             }
+-            margin: (Plasmoid.containmentDisplayHints & PlasmaCore.Types.ContainmentPrefersFloatingApplets) ? Kirigami.Units.largeSpacing : 0
++            margin: root.rayeTray?.gap ?? ((Plasmoid.containmentDisplayHints & PlasmaCore.Types.ContainmentPrefersFloatingApplets) ? Kirigami.Units.largeSpacing : 0)
+ 
+             Behavior on margin {
+                 NumberAnimation {
+@@ -331,6 +338,19 @@
+             mainItem: ExpandedRepresentation {
+                 id: expandedRepresentation
+ 
++                // Raye: the surface of the look, over the theme's own frame
++                Loader {
++                    z: -1000
++                    anchors {
++                        fill: parent
++                        topMargin: -dialog.topPadding
++                        leftMargin: -dialog.leftPadding
++                        rightMargin: -dialog.rightPadding
++                        bottomMargin: -dialog.bottomPadding
++                    }
++                    sourceComponent: root.rayeTray?.surface ?? null
++                }
++
+                 Keys.onEscapePressed: event => {
+                     systemTrayState.expanded = false
+                 }
+@@ -347,7 +367,7 @@
+                     id: separator
+                     // Only draw for popups of panel applets, not desktop applets
+                     visible: [PlasmaCore.Types.TopEdge, PlasmaCore.Types.LeftEdge, PlasmaCore.Types.RightEdge, PlasmaCore.Types.BottomEdge]
+-                        .includes(Plasmoid.location) && !dialog.margin
++                        .includes(Plasmoid.location) && !dialog.margin && !root.rayeTray
+                     anchors {
+                         topMargin: -dialog.topPadding
+                         leftMargin: -dialog.leftPadding
