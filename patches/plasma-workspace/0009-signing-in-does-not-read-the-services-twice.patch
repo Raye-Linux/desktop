@@ -1,0 +1,533 @@
+Subject: Signing in does not make the service manager read everything twice
+
+startplasma-wayland asks the user's service manager for a Reload before it
+starts anything, so that a changed autostart entry is seen. At a normal
+sign-in that manager was started for this very sign-in and has read all of
+it half a second earlier. The second reading held the whole desktop back
+for 252 ms on Raye; without it the first icon came after 4.62 s instead of
+5.02 s (test VM, 6 cold sign-ins each, sooner in every round, 2026-12-23).
+
+The reload is now left out when it would tell the manager nothing new: the
+manager is under 30 s old, the clock was not set since, no unit, generator,
+environment.d or autostart file changed since, and the session's
+environment gives the same autostart folders and programs. Anything else,
+or anything unknown, reloads as before: a manager that keeps running
+between sign-ins, an entry added by a sign-in script. The X11 session is
+unchanged.
+
+Reason: the call is compiled into startplasma, before any setting or
+script of the session is read, and the time the manager started must be
+compared at that exact moment, so nothing outside the program can decide it.
+
+--- a/startkde/CMakeLists.txt
++++ b/startkde/CMakeLists.txt
+@@ -27,6 +27,8 @@
+     KNightTime
+ )
+ 
++target_compile_definitions(startplasma PRIVATE SYSTEM_CONFIG_DIR="${KDE_INSTALL_FULL_SYSCONFDIR}/xdg")
++
+ kconfig_target_kcfg_file(startplasma
+     FILE ${CMAKE_SOURCE_DIR}/kcms/lookandfeel/lookandfeelsettings.kcfg
+     CLASS_NAME LookAndFeelSettings
+--- /dev/null
++++ b/startkde/managerfresh.h
+@@ -0,0 +1,176 @@
++/*
++    SPDX-FileCopyrightText: 2026 Raye Linux
++
++    SPDX-License-Identifier: LGPL-2.0-or-later
++*/
++
++#pragma once
++
++#include <QDir>
++#include <QFile>
++#include <QProcessEnvironment>
++#include <QStandardPaths>
++#include <QStringList>
++
++#include <sys/stat.h>
++
++#include <algorithm>
++#include <cerrno>
++#include <chrono>
++#include <utility>
++
++/**
++ * Whether the user's service manager already knows everything a reload would
++ * tell it.
++ *
++ * At a normal sign-in the manager starts a moment before the desktop and has
++ * just read its units and the autostart entries. Reading them all again takes
++ * a quarter of a second in which nothing else starts. Every question here is
++ * answered "no" when in doubt, and "no" means the reload happens as before.
++ */
++namespace ManagerFresh
++{
++using namespace std::chrono_literals;
++
++/// A manager older than this was not started for this sign-in.
++constexpr std::chrono::microseconds MaxAge = 30s;
++/// File times are coarser than the manager's clock, and the two clocks may drift.
++constexpr std::chrono::microseconds Margin = 1s;
++
++struct Times {
++    std::chrono::microseconds realtime; ///< since the epoch
++    std::chrono::microseconds monotonic; ///< since the PC started
++};
++
++/// The manager started for this sign-in, and the clock was not set since:
++/// after a jump, file times say nothing about before and after.
++inline bool startedJustNow(const Times &started, const Times &now)
++{
++    const auto age = now.monotonic - started.monotonic;
++    const auto drift = (now.realtime - started.realtime) - age;
++    return started.realtime > 0us && started.monotonic > 0us && age >= 0us && age <= MaxAge && drift > -Margin && drift < Margin;
++}
++
++/// Changed at or after @p since. A missing file has not changed; one that
++/// cannot be looked at has.
++inline bool changedSince(const QString &path, std::chrono::microseconds since)
++{
++    const QByteArray name = QFile::encodeName(path);
++    const auto newer = [&name, since](auto look) {
++        struct stat info;
++        if (look(name.constData(), &info) != 0) {
++            return errno != ENOENT && errno != ENOTDIR;
++        }
++        // the change time: a file moved into place keeps its old modification time
++        const auto changed = std::chrono::seconds(info.st_ctim.tv_sec) + std::chrono::nanoseconds(info.st_ctim.tv_nsec);
++        return changed >= since - Margin;
++    };
++    return newer(::lstat) || newer(::stat);
++}
++
++/// The folder, its files, and those of the folders in it (unit.d, unit.wants).
++inline bool folderChangedSince(const QString &path, std::chrono::microseconds since, int depth = 1)
++{
++    if (changedSince(path, since)) {
++        return true;
++    }
++    const auto entries = QDir(path).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDir::Unsorted);
++    return std::any_of(entries.begin(), entries.end(), [since, depth](const QFileInfo &entry) {
++        return depth > 0 && entry.isDir() ? folderChangedSince(entry.filePath(), since, depth - 1) : changedSince(entry.filePath(), since);
++    });
++}
++
++/// The autostart folders that exist, in the order the manager's generator reads them.
++inline QStringList autostartFolders(const QProcessEnvironment &environment, const QString &systemConfig)
++{
++    QString own = environment.value(QStringLiteral("XDG_CONFIG_HOME"));
++    if (own.isEmpty()) {
++        own = environment.value(QStringLiteral("HOME")) + QLatin1String("/.config");
++    }
++    QStringList all = environment.value(QStringLiteral("XDG_CONFIG_DIRS")).split(QLatin1Char(':'), Qt::SkipEmptyParts);
++    if (all.isEmpty()) {
++        all.append(systemConfig);
++    }
++    all.prepend(own);
++
++    QStringList found;
++    for (const QString &folder : std::as_const(all)) {
++        const QString autostart = QDir::cleanPath(folder + QLatin1String("/autostart"));
++        if (QFileInfo::exists(autostart) && !found.contains(autostart)) {
++            found.append(autostart);
++        }
++    }
++    return found;
++}
++
++/// Whether the programs of this autostart entry are the same files under both PATHs.
++inline bool samePrograms(const QString &entry, const QStringList &before, const QStringList &now)
++{
++    QFile file(entry);
++    if (!file.open(QIODevice::ReadOnly)) {
++        return false;
++    }
++    const auto lines = file.readAll().split('\n');
++    return std::all_of(lines.begin(), lines.end(), [&before, &now](const QByteArray &line) {
++        const qsizetype equals = line.indexOf('=');
++        const QByteArray key = line.left(equals).trimmed();
++        if (equals < 0 || (key != "Exec" && key != "TryExec")) {
++            return true;
++        }
++        const QString program = QString::fromUtf8(line.mid(equals + 1)).trimmed().section(QLatin1Char(' '), 0, 0);
++        if (program.contains(QLatin1Char('"')) || program.contains(QLatin1Char('\'')) || program.contains(QLatin1Char('\\'))) {
++            return false;
++        }
++        return program.isEmpty() || program.startsWith(QLatin1Char('/'))
++            || QStandardPaths::findExecutable(program, before) == QStandardPaths::findExecutable(program, now);
++    });
++}
++
++/// Whether the autostart generator would find the same entries and programs
++/// with the session's environment as it did with the manager's own.
++inline bool sameAutostart(const QProcessEnvironment &before, const QProcessEnvironment &now, const QString &systemConfig)
++{
++    const QStringList folders = autostartFolders(before, systemConfig);
++    if (folders != autostartFolders(now, systemConfig)) {
++        return false;
++    }
++    const QString path = QStringLiteral("PATH");
++    if (before.value(path) == now.value(path)) {
++        return true;
++    }
++    const QStringList pathBefore = before.value(path).split(QLatin1Char(':'), Qt::SkipEmptyParts);
++    const QStringList pathNow = now.value(path).split(QLatin1Char(':'), Qt::SkipEmptyParts);
++    return !pathBefore.isEmpty() && std::all_of(folders.begin(), folders.end(), [&](const QString &folder) {
++        const auto entries = QDir(folder).entryInfoList({QStringLiteral("*.desktop")}, QDir::Files | QDir::Hidden | QDir::System);
++        return std::all_of(entries.begin(), entries.end(), [&](const QFileInfo &entry) {
++            return samePrograms(entry.filePath(), pathBefore, pathNow);
++        });
++    });
++}
++
++/// The folders whose files the manager reads: units, generators, environment.
++/// What it writes itself (@p runtime: generated and transient units) is left out.
++inline QStringList watchedFolders(const QStringList &unitPath, const QString &ownConfig, const QString &runtime)
++{
++    QStringList folders;
++    for (const QString &folder : unitPath) {
++        if (!folder.startsWith(runtime + QLatin1String("/systemd/generator")) && folder != runtime + QLatin1String("/systemd/transient")) {
++            folders.append(folder);
++        }
++    }
++    for (const char *base : {"/etc", "/run", "/usr/local/lib", "/usr/lib"}) {
++        const QString at = QString::fromLatin1(base);
++        folders << at + QLatin1String("/systemd/user-generators") << at + QLatin1String("/systemd/user-environment-generators")
++                << at + QLatin1String("/environment.d");
++    }
++    folders << ownConfig + QLatin1String("/environment.d") << QStringLiteral("/etc/environment");
++    return folders;
++}
++
++inline bool nothingChanged(const QStringList &folders, std::chrono::microseconds since)
++{
++    return std::none_of(folders.begin(), folders.end(), [since](const QString &folder) {
++        return folderChangedSince(folder, since);
++    });
++}
++}
+--- a/startkde/raye-autotests/CMakeLists.txt
++++ b/startkde/raye-autotests/CMakeLists.txt
+@@ -20,3 +20,12 @@
+ set_tests_properties(rayemenuprefix PROPERTIES
+     TIMEOUT 60
+     ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
++
++# managerfresh.h is header-only as well: the test needs no service manager
++add_executable(tst_rayemanagerfresh tst_rayemanagerfresh.cpp)
++target_include_directories(tst_rayemanagerfresh PRIVATE ..)
++target_link_libraries(tst_rayemanagerfresh PRIVATE Qt6::Test)
++add_test(NAME rayemanagerfresh COMMAND tst_rayemanagerfresh)
++set_tests_properties(rayemanagerfresh PROPERTIES
++    TIMEOUT 60
++    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+--- /dev/null
++++ b/startkde/raye-autotests/tst_rayemanagerfresh.cpp
+@@ -0,0 +1,199 @@
++/*
++    SPDX-FileCopyrightText: 2026 Raye Linux
++
++    SPDX-License-Identifier: LGPL-2.0-or-later
++*/
++
++#include "managerfresh.h"
++
++#include <QTemporaryDir>
++#include <QTest>
++
++using namespace ManagerFresh;
++
++static std::chrono::microseconds now()
++{
++    return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch());
++}
++
++class RayeManagerFreshTest : public QObject
++{
++    Q_OBJECT
++
++    std::unique_ptr<QTemporaryDir> m_dir;
++
++    QString at(const QString &path) const
++    {
++        return m_dir->filePath(path);
++    }
++
++    void write(const QString &path, const QByteArray &text, bool program = false) const
++    {
++        QVERIFY(QDir().mkpath(QFileInfo(at(path)).path()));
++        QFile file(at(path));
++        QVERIFY(file.open(QIODevice::WriteOnly));
++        file.write(text);
++        file.close();
++        if (program) {
++            QVERIFY(file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
++        }
++    }
++
++    QString joined(const QString &names) const
++    {
++        QStringList out;
++        for (const QString &one : names.split(QLatin1Char(':'), Qt::SkipEmptyParts)) {
++            out << at(one);
++        }
++        return out.join(QLatin1Char(':'));
++    }
++
++    QProcessEnvironment environment(const QString &dirs, const QString &path = QStringLiteral("bin")) const
++    {
++        QProcessEnvironment out;
++        out.insert(QStringLiteral("HOME"), at(QStringLiteral("home")));
++        out.insert(QStringLiteral("XDG_CONFIG_DIRS"), joined(dirs));
++        out.insert(QStringLiteral("PATH"), joined(path));
++        return out;
++    }
++
++private Q_SLOTS:
++    void init()
++    {
++        m_dir = std::make_unique<QTemporaryDir>();
++        QVERIFY(m_dir->isValid());
++    }
++
++    void onlyAManagerOfThisSignInCounts_data()
++    {
++        QTest::addColumn<qint64>("age");
++        QTest::addColumn<qint64>("clockJump");
++        QTest::addColumn<bool>("fresh");
++        QTest::newRow("a moment ago") << qint64(600'000) << qint64(0) << true;
++        QTest::newRow("already running") << qint64(3'600'000'000) << qint64(0) << false;
++        QTest::newRow("in the future") << qint64(-5'000'000) << qint64(0) << false;
++        QTest::newRow("clock set back") << qint64(600'000) << qint64(-7'200'000'000) << false;
++        QTest::newRow("clock set forward") << qint64(600'000) << qint64(7'200'000'000) << false;
++    }
++
++    void onlyAManagerOfThisSignInCounts()
++    {
++        QFETCH(qint64, age);
++        QFETCH(qint64, clockJump);
++        const Times started{1'000'000'000'000'000us, 40'000'000us};
++        const Times later{started.realtime + std::chrono::microseconds(age + clockJump), started.monotonic + std::chrono::microseconds(age)};
++        QTEST(startedJustNow(started, later), "fresh");
++    }
++
++    void anUnknownStartIsNotFresh()
++    {
++        QVERIFY(!startedJustNow({0us, 0us}, {600'000us, 600'000us}));
++    }
++
++    void seesChangesInFoldersAndFiles()
++    {
++        write(QStringLiteral("units/a.service.d/one.conf"), "[Service]\n");
++        const QStringList folders{at(QStringLiteral("units"))};
++        QVERIFY(nothingChanged(folders, now() + 5s));
++        QVERIFY(!nothingChanged(folders, now() - 5s));
++        // a missing folder has nothing in it
++        QVERIFY(nothingChanged({at(QStringLiteral("missing"))}, now() - 5s));
++    }
++
++    void seesAFileMovedInWithAnOldDate()
++    {
++        write(QStringLiteral("units/a.service"), "[Service]\n");
++        QFile file(at(QStringLiteral("units/a.service")));
++        QVERIFY(file.open(QIODevice::ReadWrite));
++        QVERIFY(file.setFileTime(QDateTime::currentDateTime().addYears(-1), QFileDevice::FileModificationTime));
++        file.close();
++        QVERIFY(changedSince(file.fileName(), now() - 5s));
++    }
++
++    void seesOneFileEditedInAnOldFolder()
++    {
++        write(QStringLiteral("units/a.wants/b.service"), "[Service]\n");
++        QTest::qWait(2100);
++        const auto since = now();
++        QVERIFY(nothingChanged({at(QStringLiteral("units"))}, since));
++        write(QStringLiteral("units/a.wants/b.service"), "[Service]\nNice=1\n");
++        QVERIFY(!changedSince(at(QStringLiteral("units/a.wants")), since));
++        QVERIFY(!nothingChanged({at(QStringLiteral("units"))}, since));
++    }
++
++    void aBrokenLinkIsNoReason()
++    {
++        QVERIFY(QFile::link(at(QStringLiteral("nowhere")), at(QStringLiteral("link"))));
++        QVERIFY(!changedSince(at(QStringLiteral("link")), now() + 5s));
++    }
++
++    void foldersWithoutAutostartDoNotMatter()
++    {
++        write(QStringLiteral("system/autostart/a.desktop"), "Exec=/usr/bin/a\n");
++        QVERIFY(QDir().mkpath(at(QStringLiteral("home/.config/kdedefaults"))));
++        const QString system = at(QStringLiteral("system"));
++        const auto before = environment({});
++        const auto session = environment(QStringLiteral("home/.config/kdedefaults:system"));
++        QCOMPARE(autostartFolders(before, system), QStringList{at(QStringLiteral("system/autostart"))});
++        QVERIFY(sameAutostart(before, session, system));
++        write(QStringLiteral("home/.config/kdedefaults/autostart/b.desktop"), "Exec=/usr/bin/b\n");
++        QVERIFY(!sameAutostart(before, session, system));
++    }
++
++    void anotherConfigFolderMatters()
++    {
++        write(QStringLiteral("home/.config/autostart/a.desktop"), "Exec=/usr/bin/a\n");
++        auto session = environment({});
++        session.insert(QStringLiteral("XDG_CONFIG_HOME"), at(QStringLiteral("elsewhere")));
++        QVERIFY(!sameAutostart(environment({}), session, at(QStringLiteral("system"))));
++    }
++
++    void aLongerPathMattersOnlyIfAProgramMoves_data()
++    {
++        QTest::addColumn<QByteArray>("entry");
++        QTest::addColumn<bool>("same");
++        QTest::newRow("in the old folders") << QByteArray("[Desktop Entry]\nExec=known --flag\n") << true;
++        QTest::newRow("a full path") << QByteArray("Exec=/usr/bin/x\nTryExec=/usr/bin/x\n") << true;
++        QTest::newRow("nowhere") << QByteArray("Exec=unknown\n") << true;
++        QTest::newRow("only in the new folder") << QByteArray("Exec=added\n") << false;
++        QTest::newRow("spaces around the sign") << QByteArray("Exec = added\n") << false;
++        QTest::newRow("only its test program") << QByteArray("Exec=known\nTryExec=added\n") << false;
++        QTest::newRow("quoted") << QByteArray("Exec=\"known\" --flag\n") << false;
++    }
++
++    void aLongerPathMattersOnlyIfAProgramMoves()
++    {
++        QFETCH(QByteArray, entry);
++        write(QStringLiteral("bin/known"), "", true);
++        write(QStringLiteral("more/added"), "", true);
++        write(QStringLiteral("home/.config/autostart/a.desktop"), entry);
++        QTEST(sameAutostart(environment({}), environment({}, QStringLiteral("bin:more")), at(QStringLiteral("system"))), "same");
++        QVERIFY(sameAutostart(environment({}), environment({}), at(QStringLiteral("system"))));
++    }
++
++    void aProgramThatComesFirstNowMatters()
++    {
++        write(QStringLiteral("bin/known"), "", true);
++        write(QStringLiteral("more/known"), "", true);
++        write(QStringLiteral("home/.config/autostart/a.desktop"), "Exec=known\n");
++        QVERIFY(!sameAutostart(environment({}), environment({}, QStringLiteral("more:bin")), at(QStringLiteral("system"))));
++    }
++
++    void whatTheManagerWritesItselfIsLeftOut()
++    {
++        const QStringList folders = watchedFolders({QStringLiteral("/run/user/1000/systemd/generator.late"),
++                                                    QStringLiteral("/run/user/1000/systemd/generator"),
++                                                    QStringLiteral("/run/user/1000/systemd/transient"),
++                                                    QStringLiteral("/run/user/1000/systemd/user"),
++                                                    QStringLiteral("/usr/lib/systemd/user")},
++                                                   QStringLiteral("/home/a/.config"),
++                                                   QStringLiteral("/run/user/1000"));
++        QCOMPARE(folders.mid(0, 2), QStringList({QStringLiteral("/run/user/1000/systemd/user"), QStringLiteral("/usr/lib/systemd/user")}));
++        QVERIFY(folders.contains(QStringLiteral("/home/a/.config/environment.d")));
++        QVERIFY(folders.contains(QStringLiteral("/usr/lib/systemd/user-generators")));
++    }
++};
++
++QTEST_GUILESS_MAIN(RayeManagerFreshTest)
++
++#include "tst_rayemanagerfresh.moc"
+--- a/startkde/startplasma-wayland.cpp
++++ b/startkde/startplasma-wayland.cpp
+@@ -84,7 +84,7 @@
+     // variables (e.g. LANG and LC_*)
+     importSystemdEnvrionment();
+ 
+-    if (!startPlasmaSession(true))
++    if (!startPlasmaSession(true, oldSystemdEnvironment))
+         return 4;
+ 
+     // Anything after here is logout
+--- a/startkde/startplasma.cpp
++++ b/startkde/startplasma.cpp
+@@ -32,6 +32,7 @@
+ #include <KPackage/PackageLoader>
+ #include <KSharedConfig>
+ 
++#include <time.h>
+ #include <unistd.h>
+ 
+ #include <autostartscriptdesktopfile.h>
+@@ -44,6 +45,7 @@
+ #include "debug.h"
+ #include "klookandfeelmanager.h"
+ #include "lookandfeelsettings.h"
++#include "managerfresh.h"
+ #include "rayemenuprefix.h"
+ 
+ using namespace Qt::StringLiterals;
+@@ -592,6 +594,47 @@
+     QDBusConnection::sessionBus().call(message);
+ }
+ 
++static QVariant managerProperty(const QString &name)
++{
++    auto message = QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.systemd1"),
++                                                  QStringLiteral("/org/freedesktop/systemd1"),
++                                                  QStringLiteral("org.freedesktop.DBus.Properties"),
++                                                  QStringLiteral("Get"));
++    message << QStringLiteral("org.freedesktop.systemd1.Manager") << name;
++    const QDBusReply<QDBusVariant> reply = QDBusConnection::sessionBus().call(message);
++    return reply.isValid() ? reply.value().variant() : QVariant();
++}
++
++static std::chrono::microseconds clockNow(clockid_t clock)
++{
++    timespec time{};
++    clock_gettime(clock, &time);
++    return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::seconds(time.tv_sec) + std::chrono::nanoseconds(time.tv_nsec));
++}
++
++// Whether the service manager started for this sign-in and a reload would find
++// what it has just read. Anything unknown is a no.
++static bool systemdIsCurrent(const std::optional<QProcessEnvironment> &oldEnvironment)
++{
++    if (!oldEnvironment) {
++        return false;
++    }
++    const ManagerFresh::Times started{std::chrono::microseconds(managerProperty(QStringLiteral("UserspaceTimestamp")).toLongLong()),
++                                      std::chrono::microseconds(managerProperty(QStringLiteral("UserspaceTimestampMonotonic")).toLongLong())};
++    if (!ManagerFresh::startedJustNow(started, {clockNow(CLOCK_REALTIME), clockNow(CLOCK_MONOTONIC)})) {
++        return false;
++    }
++    const QStringList unitPath = managerProperty(QStringLiteral("UnitPath")).toStringList();
++    const QString systemConfig = QStringLiteral(SYSTEM_CONFIG_DIR);
++    if (unitPath.isEmpty() || !ManagerFresh::sameAutostart(*oldEnvironment, QProcessEnvironment::systemEnvironment(), systemConfig)) {
++        return false;
++    }
++    const QStringList folders = ManagerFresh::watchedFolders(unitPath,
++                                                             QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation),
++                                                             QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation));
++    return ManagerFresh::nothingChanged(folders + ManagerFresh::autostartFolders(*oldEnvironment, systemConfig), started.realtime);
++}
++
+ bool hasSystemdService(const QString &serviceName)
+ {
+     qDBusRegisterMetaType<QPair<QString, QString>>();
+@@ -695,10 +738,12 @@
+     QDBusConnection::sessionBus().call(message);
+ }
+ 
+-bool startPlasmaSession(bool wayland)
++bool startPlasmaSession(bool wayland, const std::optional<QProcessEnvironment> &oldSystemdEnvironment)
+ {
+     resetSystemdFailedUnits();
+-    reloadSystemd();
++    if (!systemdIsCurrent(oldSystemdEnvironment)) {
++        reloadSystemd();
++    }
+     OrgKdeKSplashInterface iface(QStringLiteral("org.kde.KSplash"), QStringLiteral("/KSplash"), QDBusConnection::sessionBus());
+     iface.setStage(QStringLiteral("startPlasma"));
+     // finally, give the session control to the session manager
+--- a/startkde/startplasma.h
++++ b/startkde/startplasma.h
+@@ -31,7 +31,9 @@
+ void setupFontDpi();
+ QProcess *setupKSplash();
+ 
+-bool startPlasmaSession(bool wayland);
++/// @p oldSystemdEnvironment is the service manager's before syncDBusEnvironment():
++/// with it, a reload that would tell the manager nothing new is left out.
++bool startPlasmaSession(bool wayland, const std::optional<QProcessEnvironment> &oldSystemdEnvironment = std::nullopt);
+ 
+ void stopSystemdSession();
+ void waitForKonqi();
