@@ -1,5 +1,5 @@
 Description: no automatic capitals unless the program asks for them
-Author: Devin Lin (KDE)
+Author: Devin Lin (KDE), backported by Raye
 Origin: backport, https://invent.kde.org/plasma/plasma-keyboard/-/commit/05cb6f14e33d4a68721bfc4ab561988ca3f567c6 (its line for capitals only)
 Applied-Upstream: 6.7.0
 ---

@@ -1,7 +1,7 @@
-plasma-keyboard (6.6.6-0ubuntu0.1+raye1) resolute; urgency=medium
+plasma-keyboard (6.6.6-0ubuntu0.1+raye2) resolute; urgency=medium
 
   * No automatic capitals where the program did not ask for them: passwords
-    and Raye Setup started in capitals (from KDE's 6.7).
+    and Raye Setup started in capitals (Devin Lin's change in KDE's 6.7).
 
- -- techoraye <techoraye@users.noreply.github.com>  Tue, 22 Dec 2026 23:00:44 +0000
+ -- techoraye <techoraye@users.noreply.github.com>  Wed, 23 Dec 2026 00:30:52 +0000
 

@@ -1,6 +1,6 @@
 # Plasma's on-screen keyboard
 
-Raye's `plasma-keyboard 6.6.6-0ubuntu0.1+raye1`: Ubuntu's source of
+Raye's `plasma-keyboard 6.6.6-0ubuntu0.1+raye2`: Ubuntu's source of
 `6.6.6-0ubuntu0.1` with the patch of `patches/`. `build.sh` does not build
 it: it has its own version number. KDE has the change from 6.7 on, then
 this package is not needed any more.
