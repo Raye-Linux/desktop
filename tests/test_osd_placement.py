@@ -50,7 +50,9 @@ def test_it_goes_on_the_free_part_of_the_active_screen(tree):
     place = body(osd, "void Osd::placeOsd()")
     assert "activeScreen()" in place
     assert "availableScreenRect(id)" in place
-    assert re.search(r"OsdPlacement::position\(screen->geometry\(\), available,", place)
+    assert re.search(r"OsdPlacement::forLook\(corner, screen->geometry\(\), available,", place)
+    header = (tree / "shell/osdplacement.h").read_text()
+    assert ": position(screen, available, size, gap, inset)" in header
     assert '"activeOutputName"' in body(osd, "QScreen *Osd::activeScreen() const")
 
 
