@@ -1,0 +1,155 @@
+Description: Ending a recording always ends it
+ The two encoding threads waited for a signal without checking whether it had
+ already come. One sent a moment too early was lost: the recording stayed on
+ "finishing" for ever and the video was never saved.
+Author: techoraye <techoraye@users.noreply.github.com>
+Forwarded: no
+Last-Update: 2026-12-23
+---
+--- a/src/pipewireproduce.cpp
++++ b/src/pipewireproduce.cpp
+@@ -106,7 +106,7 @@
+         }
+ 
+         m_pendingFilterFrames++;
+-        m_passthroughCondition.notify_all();
++        wakePassthrough();
+     });
+ }
+ 
+@@ -161,11 +161,15 @@
+ 
+     connect(m_stream.data(), &PipeWireSourceStream::frameReceived, this, &PipeWireProduce::processFrame);
+ 
++    m_passthroughRunning = true;
+     m_passthroughThread = std::thread([this]() {
+-        m_passthroughRunning = true;
+         while (m_passthroughRunning) {
+             std::unique_lock<std::mutex> lock(m_passthroughMutex);
+-            m_passthroughCondition.wait(lock);
++            m_passthroughCondition.wait(lock, [this] {
++                return m_passthroughWork || !m_passthroughRunning;
++            });
++            m_passthroughWork = false;
++            lock.unlock();
+ 
+             if (!m_passthroughRunning) {
+                 break;
+@@ -175,7 +179,7 @@
+             m_pendingFilterFrames -= filtered;
+             m_pendingEncodeFrames += queued;
+ 
+-            m_outputCondition.notify_all();
++            wakeOutput();
+         }
+     });
+ #if defined(Q_OS_OPENBSD)
+@@ -184,11 +188,15 @@
+     pthread_setname_np(m_passthroughThread.native_handle(), "PipeWireProduce::passthrough");
+ #endif
+ 
++    m_outputRunning = true;
+     m_outputThread = std::thread([this]() {
+-        m_outputRunning = true;
+         while (m_outputRunning) {
+             std::unique_lock<std::mutex> lock(m_outputMutex);
+-            m_outputCondition.wait(lock);
++            m_outputCondition.wait(lock, [this] {
++                return m_outputWork || !m_outputRunning;
++            });
++            m_outputWork = false;
++            lock.unlock();
+ 
+             if (!m_outputRunning) {
+                 break;
+@@ -216,6 +224,24 @@
+     Q_EMIT started();
+ }
+ 
++void PipeWireProduce::wakePassthrough()
++{
++    {
++        std::lock_guard<std::mutex> lock(m_passthroughMutex);
++        m_passthroughWork = true;
++    }
++    m_passthroughCondition.notify_all();
++}
++
++void PipeWireProduce::wakeOutput()
++{
++    {
++        std::lock_guard<std::mutex> lock(m_outputMutex);
++        m_outputWork = true;
++    }
++    m_outputCondition.notify_all();
++}
++
+ void PipeWireProduce::deactivate()
+ {
+     m_deactivated = true;
+@@ -250,13 +276,13 @@
+ 
+     if (m_passthroughThread.joinable()) {
+         m_passthroughRunning = false;
+-        m_passthroughCondition.notify_all();
++        wakePassthrough();
+         m_passthroughThread.join();
+     }
+ 
+     if (m_outputThread.joinable()) {
+         m_outputRunning = false;
+-        m_outputCondition.notify_all();
++        wakeOutput();
+         m_outputThread.join();
+     }
+ 
+@@ -334,7 +360,7 @@
+     m_pendingFilterFrames++;
+     m_previousPts = pts;
+ 
+-    m_passthroughCondition.notify_all();
++    wakePassthrough();
+ }
+ 
+ void PipeWireProduce::stateChanged(pw_stream_state state)
+@@ -361,7 +387,7 @@
+         // If we have pending frames, wait with cleanup until all frames have been processed.
+         qCDebug(PIPEWIRERECORD_LOGGING) << "Waiting for frame queues to empty, still pending filter" << m_pendingFilterFrames << "encode"
+                                         << m_pendingEncodeFrames;
+-        m_passthroughCondition.notify_all();
++        wakePassthrough();
+     }
+ }
+ 
+@@ -376,7 +402,7 @@
+     // need a different trigger to make the filtering thread process frames.
+     // Triggering here means the filter thread runs as fast as the encode thread
+     // can process the frames.
+-    m_passthroughCondition.notify_all();
++    wakePassthrough();
+ 
+     if (m_pendingFilterFrames <= 0) {
+         m_encoder->finish();
+--- a/src/pipewireproduce_p.h
++++ b/src/pipewireproduce_p.h
+@@ -102,6 +102,9 @@
+ 
+     void handleEncodedFramesChanged();
+ 
++    void wakePassthrough();
++    void wakeOutput();
++
+     const uint m_nodeId;
+     QScopedPointer<PipeWireSourceStream> m_stream;
+     QString m_error;
+@@ -138,8 +141,10 @@
+ 
+     std::condition_variable m_passthroughCondition;
+     std::mutex m_passthroughMutex;
++    bool m_passthroughWork = false;
+     std::condition_variable m_outputCondition;
+     std::mutex m_outputMutex;
++    bool m_outputWork = false;
+ 
+     std::atomic_bool m_deactivated = false;
+ 
