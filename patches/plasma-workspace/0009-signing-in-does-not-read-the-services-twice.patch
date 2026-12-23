@@ -4,8 +4,8 @@ startplasma-wayland asks the user's service manager for a Reload before it
 starts anything, so that a changed autostart entry is seen. At a normal
 sign-in that manager was started for this very sign-in and has read all of
 it half a second earlier. The second reading held the whole desktop back
-for 252 ms on Raye; without it the first icon came after 4.62 s instead of
-5.02 s (test VM, 6 cold sign-ins each, sooner in every round, 2026-12-23).
+for 252 ms on Raye. Without it the first icon came after 4.67 s instead of
+4.82 s (medians of 6 cold sign-ins each in a test VM, 2026-12-23).
 
 The reload is now left out when it would tell the manager nothing new: the
 manager is under 30 s old, the clock was not set since, no unit, generator,
