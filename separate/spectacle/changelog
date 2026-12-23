@@ -1,0 +1,7 @@
+kde-spectacle (4:6.6.6-0ubuntu0.1+raye1) resolute; urgency=medium
+
+  * One key press takes one picture, also right after a recording, and it
+    reaches the clipboard.
+  * A recording started soon after a screenshot is no longer dropped.
+
+ -- techoraye <techoraye@users.noreply.github.com>  Wed, 23 Dec 2026 14:30:00 +0000

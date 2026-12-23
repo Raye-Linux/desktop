@@ -1,0 +1,128 @@
+Description: Screenshots and recordings no longer disturb each other
+ Leaving video mode takes a picture of its own when none is loaded, meant for
+ the switch in the selection window. Right after a recording that came on top
+ of the picture asked for: two identical files, or the selection twice. That
+ picture was also exported as in video mode: saved, but not in the clipboard.
+ .
+ The program also ended when the message about a screenshot went away, even
+ while it waited for the click that starts a recording.
+ .
+ KDE's 6.7.5 still takes the second picture.
+Author: techoraye <techoraye@users.noreply.github.com>
+Forwarded: no
+Last-Update: 2026-12-23
+---
+--- a/src/SpectacleCore.cpp
++++ b/src/SpectacleCore.cpp
+@@ -54,6 +54,7 @@
+ #include <QQmlComponent>
+ #include <QQmlContext>
+ #include <QQmlEngine>
++#include <QScopeGuard>
+ #include <QScopedPointer>
+ #include <QScreen>
+ #include <QSystemTrayIcon>
+@@ -191,20 +192,20 @@
+         m_annotationDocument->clearAnnotations();
+         m_annotationDocument->setBaseImage(image);
+         setExportImage(image);
++        setVideoMode(false);
+         ExportManager::instance()->updateTimestamp();
+         m_returnToViewer = true;
+         showViewerIfGuiMode();
+         SpectacleWindow::setTitleForAll(SpectacleWindow::Unsaved);
+         ExportManager::instance()->scanQRCode();
+         ExportManager::instance()->exportImage(autoExportActions(), outputUrl());
+-        setVideoMode(false);
+     });
+     connect(imagePlatform, &ImagePlatform::newCroppableScreenshotTaken, this, [this](const QImage &image) {
+         InlineMessageModel::instance()->clear();
+-        setVideoMode(false);
+         m_annotationDocument->clearAnnotations();
+         m_annotationDocument->setBaseImage(image);
+         setExportImage(image);
++        setVideoMode(false);
+         ExportManager::instance()->updateTimestamp();
+         initCaptureWindows(CaptureWindow::Image);
+         SpectacleWindow::setTitleForAll(SpectacleWindow::Unsaved);
+@@ -283,6 +284,7 @@
+     auto videoPlatform = m_videoPlatform.get();
+     connect(videoPlatform, &VideoPlatform::recordingStateChanged, this, [this](VideoPlatform::RecordingState state) {
+         if (state == VideoPlatform::RecordingState::Recording) {
++            m_recordingLocker = std::make_unique<QEventLoopLocker>();
+             static const auto recordingIcon = u":/icons/256-status-media-recording.webp"_s;
+             static const auto recordingStartedIcon = u":/icons/256-status-media-recording-started.webp"_s;
+             static const auto recordingPulseIcon = u":/icons/256-status-media-recording-pulse.webp"_s;
+@@ -417,6 +419,9 @@
+         ExportManager::instance()->exportVideo(autoExportActions() | ExportManager::Save, fileUrl, videoOutputUrl());
+     });
+     connect(videoPlatform, &VideoPlatform::recordingCanceled, this, [this] {
++        const auto unlock = qScopeGuard([this] {
++            m_recordingLocker.reset();
++        });
+         if (m_startMode != StartMode::Gui || !m_returnToViewer || isGuiNull()) {
+             Q_EMIT allDone();
+             return;
+@@ -431,7 +436,10 @@
+             w->setVisible(true);
+         }
+     });
+-    connect(videoPlatform, &VideoPlatform::recordingFailed, this, [onScreenshotOrRecordingFailed](const QString &message){
++    connect(videoPlatform, &VideoPlatform::recordingFailed, this, [this, onScreenshotOrRecordingFailed](const QString &message){
++        const auto unlock = qScopeGuard([this] {
++            m_recordingLocker.reset();
++        });
+         auto uiMessage = i18nc("@info", "An error occurred while attempting to record the screen.");
+         onScreenshotOrRecordingFailed(message, uiMessage, &SpectacleCore::dbusRecordingFailed);
+     });
+@@ -492,6 +500,9 @@
+     };
+     connect(exportManager, &ExportManager::imageExported, this, onImageExported);
+     auto onVideoExported = [this](const ExportManager::Actions &actions, const QUrl &url) {
++        const auto unlock = qScopeGuard([this] {
++            m_recordingLocker.reset();
++        });
+         setCurrentVideo(url);
+ 
+         if (actions & ExportManager::UserAction && Settings::quitAfterSaveCopyExport()) {
+@@ -661,6 +672,9 @@
+     });
+ 
+     connect(exportManager, &ExportManager::errorMessage, this, &SpectacleCore::showErrorMessage);
++    connect(exportManager, &ExportManager::errorMessage, this, [this] {
++        m_recordingLocker.reset();
++    });
+ 
+     connect(m_annotationDocument.get(), &AnnotationDocument::repaintNeeded, m_annotationSyncTimer.get(), qOverload<>(&QTimer::start));
+     connect(m_annotationSyncTimer.get(), &QTimer::timeout, this, [this] {
+@@ -1524,6 +1538,11 @@
+             m_returnToViewer = true;
+         }
+     }
++    // The message of an earlier screenshot must not end the program while
++    // a screen or window is being chosen. A region has its own window.
++    if (mode != VideoPlatform::Region) {
++        m_recordingLocker = std::make_unique<QEventLoopLocker>();
++    }
+     m_lastRecordingMode = mode;
+     setVideoMode(true);
+     const auto &output = m_outputUrl.isLocalFile() ? videoOutputUrl() : QUrl();
+@@ -1548,7 +1567,7 @@
+     }
+     InlineMessageModel::instance()->clear();
+     m_videoMode = videoMode;
+-    if (!videoMode && m_annotationDocument->baseImage().isNull()) {
++    if (!videoMode && m_annotationDocument->baseImage().isNull() && !CaptureWindow::instances().isEmpty()) {
+         // Change this if there ends up being a way to toggle video mode outside of rectangle capture mode.
+         takeNewScreenshot(ImagePlatform::PerScreenImageNative, 0, Settings::includePointer(), Settings::includeDecorations(), Settings::includeShadow());
+     }
+--- a/src/SpectacleCore.h
++++ b/src/SpectacleCore.h
+@@ -172,6 +172,7 @@
+     std::unique_ptr<QTimer> m_annotationSyncTimer;
+     std::unique_ptr<QVariantAnimation> m_delayAnimation;
+     std::unique_ptr<QEventLoopLocker> m_eventLoopLocker;
++    std::unique_ptr<QEventLoopLocker> m_recordingLocker;
+ 
+     // Use ViewerWindow::instance() to get the viewer window.
+     ViewerWindow::UniquePointer m_viewerWindow = {nullptr, nullptr};
