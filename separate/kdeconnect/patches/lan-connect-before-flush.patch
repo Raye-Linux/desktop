@@ -1,0 +1,31 @@
+Description: Fix race condition between connect and flush
+ The other device's answer can arrive while our own identity is being sent,
+ before anything listens for it: this PC then never lists that device.
+Author: Albert Vaca Cintora
+Origin: backport, https://invent.kde.org/network/kdeconnect-kde/-/commit/0a0da9a5
+Applied-Upstream: 26.12.0
+Last-Update: 2026-12-22
+---
+--- a/core/backends/lan/lanlinkprovider.cpp
++++ b/core/backends/lan/lanlinkprovider.cpp
+@@ -428,9 +428,6 @@
+         disconnect(socket, &QObject::destroyed, nullptr, nullptr);
+         delete m_receivedIdentityPackets.take(socket).np;
+ 
+-        NetworkPacket myIdentity = KdeConnectConfig::instance().deviceInfo().toIdentityPacket();
+-        socket->write(myIdentity.serialize());
+-        socket->flush();
+         connect(socket, &QIODevice::readyRead, this, [this, socket, protocolVersion, deviceId]() {
+             if (socket->bytesAvailable() > MAX_IDENTITY_PACKET_SIZE) {
+                 qCWarning(KDECONNECT_CORE) << "Remote device sent a packet too large";
+@@ -468,6 +465,10 @@
+             disconnect(socket, &QObject::destroyed, nullptr, nullptr);
+             addLink(socket, deviceInfo);
+         });
++
++        NetworkPacket myIdentity = KdeConnectConfig::instance().deviceInfo().toIdentityPacket();
++        socket->write(myIdentity.serialize());
++        socket->flush();
+     } else {
+         DeviceInfo deviceInfo = DeviceInfo::FromIdentityPacketAndCert(*identityPacket, socket->peerCertificate());
+ 

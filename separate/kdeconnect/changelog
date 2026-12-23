@@ -1,0 +1,10 @@
+kdeconnect (25.12.3-0ubuntu1+raye1) resolute; urgency=medium
+
+  * KDE Connect no longer wakes the PC 62 times a second for Bluetooth, and
+    does not wait for Bluetooth on a PC that has none. An adapter
+    plugged in later is used within 30 seconds.
+  * A device that answers at once is no longer missed: it now shows up in
+    the list on both sides.
+
+ -- techoraye <techoraye@users.noreply.github.com>  Tue, 22 Dec 2026 08:20:00 +0000
+

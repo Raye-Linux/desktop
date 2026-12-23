@@ -1,0 +1,302 @@
+Description: Bluetooth part: no timer every 16 ms, and Qt Bluetooth only while BlueZ runs
+ The worker thread looked at a queue of events 62 times a second, for ever.
+ Its event loop does the same without waking up. On a PC without a Bluetooth
+ adapter it also waited 25 seconds of every 30 for BlueZ.
+ An adapter plugged in later was not used until the network changed.
+ "Bluetooth off" was saved under a name that was not looked for at start.
+ .
+ After two later upstream commits by Albert Vaca Cintora, which need a larger
+ rewrite and do not apply to 25.12: 13f2600e and bc15a522.
+ Not needed any more from 26.12.0 on.
+Author: techoraye <techoraye@users.noreply.github.com>
+Origin: other, https://invent.kde.org/network/kdeconnect-kde/-/commit/bc15a522
+Applied-Upstream: 26.12.0
+Last-Update: 2026-12-22
+---
+--- a/core/backends/bluetooth/asynclinkprovider.cpp
++++ b/core/backends/bluetooth/asynclinkprovider.cpp
+@@ -8,6 +8,23 @@
+ #include "bluetoothlinkprovider.h"
+ #include "core_debug.h"
+ 
++#include <QDBusConnection>
++#include <QDBusMessage>
++#include <QDBusPendingCallWatcher>
++#include <QDBusPendingReply>
++#include <QDBusReply>
++#include <QDBusServiceWatcher>
++
++static const QString BLUEZ_SERVICE = QStringLiteral("org.bluez");
++
++static QDBusMessage busCall(const QString &method)
++{
++    return QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.DBus"),
++                                          QStringLiteral("/org/freedesktop/DBus"),
++                                          QStringLiteral("org.freedesktop.DBus"),
++                                          method);
++}
++
+ AsyncLinkProvider::AsyncLinkProvider()
+ {
+ }
+@@ -17,16 +34,12 @@
+ }
+ 
+ AsyncLinkProvider::AsyncLinkProvider(bool isDisabled)
+-    : connectTimer(new QTimer(this))
++    : enabled(!isDisabled)
++    , connectTimer(new QTimer(this))
+ {
+-    startDisabled = isDisabled;
+     this->moveToThread(&workerThread);
+     connect(&workerThread, &QThread::started, this, &AsyncLinkProvider::runWorker);
+     workerThread.start();
+-
+-    eventsMutex.lock();
+-    events.enqueue(CONSTRUCTOR);
+-    eventsMutex.unlock();
+ }
+ 
+ QString AsyncLinkProvider::name()
+@@ -39,39 +52,65 @@
+     return 10;
+ }
+ 
++// The daemon calls these from its own thread: each one is handed to the event
++// loop of the worker thread, in order, and wakes it only then.
++
+ void AsyncLinkProvider::enable()
+ {
+-    eventsMutex.lock();
+-    events.enqueue(ENABLE);
+-    eventsMutex.unlock();
++    QMetaObject::invokeMethod(
++        this,
++        [this]() {
++            enabled = true;
++            startBluezAsync();
++            updateInstance();
++        },
++        Qt::QueuedConnection);
+ }
+ 
+ void AsyncLinkProvider::disable()
+ {
+-    eventsMutex.lock();
+-    events.enqueue(DISABLE);
+-    eventsMutex.unlock();
++    QMetaObject::invokeMethod(
++        this,
++        [this]() {
++            enabled = false;
++            updateInstance();
++        },
++        Qt::QueuedConnection);
+ }
+ 
+ void AsyncLinkProvider::onStart()
+ {
+-    eventsMutex.lock();
+-    events.enqueue(START);
+-    eventsMutex.unlock();
++    QMetaObject::invokeMethod(
++        this,
++        [this]() {
++            started = true;
++            startBluezAsync();
++            updateInstance();
++        },
++        Qt::QueuedConnection);
+ }
+ 
+ void AsyncLinkProvider::onStop()
+ {
+-    eventsMutex.lock();
+-    events.enqueue(STOP);
+-    eventsMutex.unlock();
++    QMetaObject::invokeMethod(
++        this,
++        [this]() {
++            started = false;
++            updateInstance();
++        },
++        Qt::QueuedConnection);
+ }
+ 
+ void AsyncLinkProvider::onNetworkChange()
+ {
+-    eventsMutex.lock();
+-    events.enqueue(NETWORKCHANGE);
+-    eventsMutex.unlock();
++    QMetaObject::invokeMethod(
++        this,
++        [this]() {
++            if (wrappedInstance) {
++                wrappedInstance->onNetworkChange();
++            }
++        },
++        Qt::QueuedConnection);
+ }
+ 
+ void AsyncLinkProvider::onLinkDestroyed(const QString &a, DeviceLink *b)
+@@ -90,52 +129,65 @@
+ {
+     connectTimer->setInterval(30000);
+     connectTimer->setSingleShot(false);
+-
+     connect(connectTimer, &QTimer::timeout, this, [this]() {
+         if (wrappedInstance != nullptr) {
++            wrappedInstance->onNetworkChange(); // an adapter may have been plugged in since
+             wrappedInstance->onStartDiscovery();
+         }
+     });
+ 
+-    auto messagePumpTimer = new QTimer();
+-    messagePumpTimer->setInterval(16);
+-    messagePumpTimer->setSingleShot(false);
+-
+-    connect(messagePumpTimer, &QTimer::timeout, this, [this]() {
+-        eventsMutex.lock();
+-        if (events.isEmpty()) {
+-            eventsMutex.unlock();
+-            return;
+-        }
+-
+-        auto event = events.dequeue();
+-        eventsMutex.unlock();
++    // Qt Bluetooth makes blocking calls to BlueZ, 25 seconds each when it cannot
++    // be started (a PC without an adapter): use it only while BlueZ runs.
++    auto bluezWatcher = new QDBusServiceWatcher(BLUEZ_SERVICE,
++                                                QDBusConnection::systemBus(),
++                                                QDBusServiceWatcher::WatchForRegistration | QDBusServiceWatcher::WatchForUnregistration,
++                                                this);
++    connect(bluezWatcher, &QDBusServiceWatcher::serviceRegistered, this, [this]() {
++        bluezRunning = true;
++        updateInstance();
++    });
++    connect(bluezWatcher, &QDBusServiceWatcher::serviceUnregistered, this, [this]() {
++        bluezRunning = false;
++        updateInstance();
++    });
++    const QDBusReply<bool> running = QDBusConnection::systemBus().call(busCall(QStringLiteral("NameHasOwner")) << BLUEZ_SERVICE);
++    bluezRunning = running.isValid() && running.value();
++}
+ 
+-        switch (event) {
+-        case CONSTRUCTOR:
+-            wrappedInstance = new BluetoothLinkProvider(startDisabled);
+-
+-            connect(wrappedInstance, &LinkProvider::onConnectionReceived, this, &AsyncLinkProvider::onNewDeviceLink);
+-            return;
+-        case ENABLE:
+-            wrappedInstance->enable();
+-            break;
+-        case DISABLE:
+-            wrappedInstance->disable();
+-            break;
+-        case START:
+-            wrappedInstance->onStart();
+-            connectTimer->start();
+-            break;
+-        case STOP:
+-            wrappedInstance->onStop();
+-            connectTimer->stop();
+-            break;
+-        case NETWORKCHANGE:
+-            wrappedInstance->onNetworkChange();
+-            break;
++void AsyncLinkProvider::startBluezAsync()
++{
++    if (!started || !enabled || bluezRunning) {
++        return;
++    }
++    // bluezWatcher says when it runs
++    const QDBusPendingCall call = QDBusConnection::systemBus().asyncCall(busCall(QStringLiteral("StartServiceByName")) << BLUEZ_SERVICE << 0u);
++    auto watcher = new QDBusPendingCallWatcher(call, this);
++    connect(watcher, &QDBusPendingCallWatcher::finished, this, [watcher]() {
++        watcher->deleteLater();
++        if (watcher->isError()) {
++            qCDebug(KDECONNECT_CORE) << "BlueZ is not available:" << watcher->error().message();
+         }
+     });
++}
+ 
+-    messagePumpTimer->start();
++// The Bluetooth provider exists only while it is started, enabled and BlueZ runs.
++void AsyncLinkProvider::updateInstance()
++{
++    const bool shouldRun = started && enabled && bluezRunning;
++    if (shouldRun && !wrappedInstance) {
++        wrappedInstance = new BluetoothLinkProvider(false);
++        connect(wrappedInstance, &LinkProvider::onConnectionReceived, this, &AsyncLinkProvider::onNewDeviceLink);
++        wrappedInstance->onStart();
++        connectTimer->start();
++    } else if (!shouldRun && wrappedInstance) {
++        connectTimer->stop();
++        if (bluezRunning) {
++            // unregisters our service, which would block once BlueZ is gone
++            wrappedInstance->onStop();
++        }
++        // each link tells its provider that it goes: before the provider does
++        qDeleteAll(wrappedInstance->findChildren<DeviceLink *>(Qt::FindDirectChildrenOnly));
++        delete wrappedInstance;
++        wrappedInstance = nullptr;
++    }
+ }
+--- a/core/backends/bluetooth/asynclinkprovider.h
++++ b/core/backends/bluetooth/asynclinkprovider.h
+@@ -9,21 +9,9 @@
+ 
+ #include "../linkprovider.h"
+ #include "bluetoothlinkprovider.h"
+-#include <QMutex>
+-#include <QPointer>
+-#include <QQueue>
+ #include <QThread>
+ #include <QTimer>
+ 
+-enum AsyncLinkproviderEvents {
+-    CONSTRUCTOR,
+-    ENABLE,
+-    DISABLE,
+-    START,
+-    STOP,
+-    NETWORKCHANGE
+-};
+-
+ class AsyncLinkProvider : public LinkProvider
+ {
+     Q_OBJECT
+@@ -44,12 +32,16 @@
+     void runWorker();
+ 
+ private:
+-    BluetoothLinkProvider *wrappedInstance;
+-    QQueue<AsyncLinkproviderEvents> events;
+-    QMutex eventsMutex;
+-    bool startDisabled;
++    void startBluezAsync();
++    void updateInstance();
++
++    // everything below belongs to the worker thread
++    BluetoothLinkProvider *wrappedInstance = nullptr;
++    bool started = false;
++    bool enabled = true;
++    bool bluezRunning = false;
+     QThread workerThread;
+-    QTimer *connectTimer;
++    QTimer *connectTimer = nullptr;
+ 
+ private Q_SLOTS:
+     void onNewDeviceLink(DeviceLink *link);
+--- a/core/daemon.cpp
++++ b/core/daemon.cpp
+@@ -85,7 +85,7 @@
+         d->m_linkProviders.insert(new LanLinkProvider(false, disabledLinkProviders.contains(QStringLiteral("LanLinkProvider"))));
+         qCDebug(KDECONNECT_CORE) << "Constructed LanLinkProvider Backend";
+ #ifdef KDECONNECT_BLUETOOTH
+-        d->m_linkProviders.insert(new AsyncLinkProvider(disabledLinkProviders.contains(QStringLiteral("AsyncLinkProvider"))));
++        d->m_linkProviders.insert(new AsyncLinkProvider(disabledLinkProviders.contains(QStringLiteral("BluetoothLinkProvider"))));
+         qCDebug(KDECONNECT_CORE) << "Constructed AsyncLinkProvider<AsyncLinkProvider> Backend";
+ #endif
+ #ifdef KDECONNECT_LOOPBACK
