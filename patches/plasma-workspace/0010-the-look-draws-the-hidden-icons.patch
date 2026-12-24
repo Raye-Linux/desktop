@@ -61,7 +61,7 @@ own QML, which is compiled into the applet.
 +    readonly property bool iconsOnly: root.rayeTray !== null && !systemTrayState.activeApplet
 +
 +    Layout.minimumWidth: iconsOnly ? Math.max(hiddenItemsView.gridWidth, rayeFooter.active ? rayeFooter.implicitWidth : 0) : Kirigami.Units.gridUnit * 24
-+    Layout.minimumHeight: iconsOnly ? hiddenItemsView.gridHeight + rayeFooter.height : Kirigami.Units.gridUnit * 24
++    Layout.minimumHeight: iconsOnly ? hiddenItemsView.gridHeight + (rayeFooter.active ? rayeFooter.implicitHeight : 0) : Kirigami.Units.gridUnit * 24
 +    Layout.maximumWidth: iconsOnly ? Layout.minimumWidth : Number.POSITIVE_INFINITY
 +    Layout.maximumHeight: iconsOnly ? Layout.minimumHeight : Number.POSITIVE_INFINITY
  
@@ -156,7 +156,7 @@ own QML, which is compiled into the applet.
          rotation: systemTrayState.expanded ? 0 : -180
 --- a/applets/systemtray/qml/HiddenItemsView.qml
 +++ b/applets/systemtray/qml/HiddenItemsView.qml
-@@ -18,13 +18,19 @@
+@@ -18,13 +18,21 @@
  
      property alias layout: hiddenTasks
  
@@ -165,6 +165,8 @@ own QML, which is compiled into the applet.
 +    readonly property int gridColumns: Math.max(1, Math.min(hiddenTasks.count, Math.max(root.rayeTray?.columns ?? 1, Math.ceil(Math.sqrt(hiddenTasks.count)))))
 +    readonly property int gridWidth: gridColumns * cell
 +    readonly property int gridHeight: Math.max(1, Math.ceil(hiddenTasks.count / gridColumns)) * cell
++    // the grid is as large as its icons: a bar would only take a column away
++    PlasmaComponents3.ScrollBar.vertical.policy: cell > 0 ? PlasmaComponents3.ScrollBar.AlwaysOff : PlasmaComponents3.ScrollBar.AsNeeded
 +
      hoverEnabled: true
      background: null
@@ -177,7 +179,7 @@ own QML, which is compiled into the applet.
          readonly property int minimumColumns: 4
  
          // Keep these in sync with ItemLoader.qml
-@@ -41,11 +47,16 @@
+@@ -41,11 +49,16 @@
              text: i18nc("Some letters with tall characters, ascenders, descenders, etc", "AILlmyjgGJP")
          }
  
