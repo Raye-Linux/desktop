@@ -1,0 +1,20 @@
+Description: The session locks when the screen turns off after idle too
+ "Lock before turning off the display" only worked for the Turn Off Screen key
+ and for requests from outside. When the screen turned off by itself the
+ session stayed open: any key showed the desktop without a password.
+Author: techoraye <techoraye@users.noreply.github.com>
+Forwarded: no
+Last-Update: 2026-12-24
+---
+--- a/daemon/actions/bundled/dpms.cpp
++++ b/daemon/actions/bundled/dpms.cpp
+@@ -135,6 +135,9 @@
+         setKeyboardBrightnessHelper(0);
+     }
+     if (isSupported()) {
++        if (m_lockBeforeTurnOff && !PowerDevil::PolicyAgent::instance()->screenLockerActive()) {
++            lockScreen();
++        }
+         m_dpms->switchMode(KScreen::Dpms::Off);
+     }
+ }

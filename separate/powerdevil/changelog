@@ -1,0 +1,6 @@
+powerdevil (4:6.6.7-0ubuntu0.1+raye1) resolute; urgency=high
+
+  * The session locks when the screen turns off after idle, when the switch
+    for it is on.
+
+ -- techoraye <techoraye@users.noreply.github.com>  Thu, 24 Dec 2026 14:40:00 +0000
