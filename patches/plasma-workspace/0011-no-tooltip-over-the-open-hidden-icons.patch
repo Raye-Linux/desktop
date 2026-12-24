@@ -1,0 +1,35 @@
+Subject: No tooltip or stray line over the open hidden icons
+
+With the pointer resting on the arrow, its tooltip lay over the popup it
+had just opened and hid the icons. There is no tooltip while the popup is
+open; the arrow keeps its name for screen readers.
+
+The line of the Plasma theme over the open arrow is violet, also in looks
+that are blue and mark the arrow in their own way. Raye's shell library
+says whether the line belongs to the look (TrayLook.themeLine).
+
+Reason: both are fixed in the applet's own QML, which is compiled into
+the applet.
+
+--- a/applets/systemtray/qml/ExpanderArrow.qml
++++ b/applets/systemtray/qml/ExpanderArrow.qml
+@@ -37,6 +37,8 @@
+     }
+ 
+     subText: systemTrayState.expanded ? i18n("Close popup") : i18n("Show hidden icons")
++    // Raye: over the open popup the tooltip hid the icons
++    active: !systemTrayState.expanded
+ 
+     property bool wasExpanded
+ 
+--- a/applets/systemtray/qml/main.qml
++++ b/applets/systemtray/qml/main.qml
+@@ -134,6 +134,8 @@
+         CurrentItemHighLight {
+             location: Plasmoid.location
+             parent: root
++            // Raye: a look that marks the open arrow itself has no line of the theme over it
++            visible: root.rayeTray?.themeLine ?? true
+         }
+ 
+         DnD.DropArea {
