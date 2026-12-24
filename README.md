@@ -8,7 +8,7 @@ looks lives in the theme repository.
 - `components` the packages this repo rebuilds, and their versions
 - `patches/<package>/` the patch series of each one
 - `revisions` the Raye revision of each package
-- `separate/` KDE Connect, the on-screen keyboard, Spectacle and KPipeWire, each with its own version
+- `separate/` KDE Connect, the on-screen keyboard, Spectacle, KPipeWire and KIconThemes, each with its own version
 - `tests/` checks that run without building anything
 
 ## Build

@@ -1,0 +1,204 @@
+Description: Look at an icon folder when an icon is wanted from it
+ Every program asked the disk for every folder that every icon theme in the
+ chain names, before its first window: about 1100 on Raye, 650 of them from
+ hicolor alone. A program then takes icons from a few of them. Now a folder is
+ looked at the first time an icon is searched in it: 45 at the start of a small
+ program. Every icon name gives the same file as before.
+Author: techoraye <techoraye@users.noreply.github.com>
+Forwarded: no
+Last-Update: 2026-12-24
+---
+--- a/autotests/kicontheme_unittest.cpp
++++ b/autotests/kicontheme_unittest.cpp
+@@ -4,7 +4,10 @@
+     SPDX-License-Identifier: LGPL-2.0-or-later
+ */
+ 
++#include <QDir>
++#include <QFile>
+ #include <QStandardPaths>
++#include <QTemporaryDir>
+ #include <QTest>
+ 
+ #include <kicontheme.h>
+@@ -39,6 +42,52 @@ private Q_SLOTS:
+         KIconTheme::forceThemeForTests(forcedName);
+         QCOMPARE(KIconTheme::current(), forcedName);
+     }
++
++    void testFoldersAreLookedAtWhenNeeded()
++    {
++        const QString base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/icons");
++        QVERIFY(QDir().mkpath(base));
++        QTemporaryDir theme(base + QStringLiteral("/lazyXXXXXX"));
++        QVERIFY(theme.isValid());
++        const auto write = [&theme](const QString &name, const QByteArray &data) {
++            QFile file(theme.filePath(name));
++            return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
++        };
++        QVERIFY(write(QStringLiteral("index.theme"),
++                      "[Icon Theme]\nName=Lazy\nDirectories=16,22,32\n"
++                      "[16]\nSize=16\nType=Fixed\n[22]\nSize=22\nType=Fixed\n[32]\nSize=32\nType=Fixed\n"));
++        QVERIFY(QDir(theme.path()).mkdir(QStringLiteral("16")));
++        QVERIFY(write(QStringLiteral("16/kitten.png"), "png"));
++
++        const QString name = QDir(theme.path()).dirName();
++        const KIconTheme icons(name);
++        QVERIFY(icons.isValid());
++        QCOMPARE(icons.iconPathByName(QStringLiteral("kitten"), 16, KIconLoader::MatchExact), theme.filePath(QStringLiteral("16/kitten.png")));
++
++        // Listed, but not there: no icon from it
++        QCOMPARE(icons.iconPathByName(QStringLiteral("kitten"), 22, KIconLoader::MatchExact), QString());
++
++        // Nobody has asked for size 32 yet, so its folder has not been looked at
++        QVERIFY(QDir(theme.path()).mkdir(QStringLiteral("32")));
++        QVERIFY(write(QStringLiteral("32/kitten.png"), "png"));
++        QCOMPARE(icons.iconPathByName(QStringLiteral("kitten"), 32, KIconLoader::MatchExact), theme.filePath(QStringLiteral("32/kitten.png")));
++
++        // The best one for size 22 is the larger one, not the missing folder
++        QCOMPARE(icons.iconPathByName(QStringLiteral("kitten"), 22, KIconLoader::MatchBest), theme.filePath(QStringLiteral("32/kitten.png")));
++    }
++
++    void testThemeWithoutAnyFolderIsNotValid()
++    {
++        const QString base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/icons");
++        QVERIFY(QDir().mkpath(base));
++        QTemporaryDir theme(base + QStringLiteral("/emptyXXXXXX"));
++        QFile file(theme.filePath(QStringLiteral("index.theme")));
++        QVERIFY(file.open(QIODevice::WriteOnly));
++        file.write("[Icon Theme]\nName=Empty\nDirectories=16\n[16]\nSize=16\nType=Fixed\n");
++        file.close();
++        QVERIFY(!KIconTheme(QDir(theme.path()).dirName()).isValid());
++        QVERIFY(!KIconTheme(QDir(theme.path()).dirName()).hasContext(KIconLoader::Any));
++    }
+ };
+ 
+ QTEST_MAIN(KIconTheme_UnitTest)
+--- a/src/kicontheme.cpp
++++ b/src/kicontheme.cpp
+@@ -33,7 +33,9 @@
+ 
+ #include <qplatformdefs.h>
+ 
++#include <algorithm>
+ #include <array>
++#include <atomic>
+ #include <cmath>
+ 
+ #include "config.h"
+@@ -187,6 +189,12 @@ class KIconThemeDir
+ {
+ public:
+     KIconThemeDir(const QString &basedir, const QString &themedir, const KConfigGroup &config);
++    // The same section of the theme description, for a folder below another base folder
++    KIconThemeDir(const KIconThemeDir &other, const QString &basedir);
++
++    // Looks at the disk the first time it is asked, not when the theme is loaded:
++    // hicolor alone lists 650 folders and a program looks into a few of them.
++    bool exists() const;
+ 
+     bool isValid() const
+     {
+@@ -229,6 +237,12 @@ public:
+     }
+ 
+ private:
++    enum Presence : char {
++        Unknown,
++        Present,
++        Missing,
++    };
++    mutable std::atomic<Presence> mPresence = Unknown;
+     bool mbValid = false;
+     KIconLoader::Type mType = KIconLoader::Fixed;
+     KIconLoader::Context mContext;
+@@ -442,20 +456,21 @@ KIconTheme::KIconTheme(const QString &name, const QString &appName, const QStrin
+     const QStringList dirs = cfg.readPathEntry("Directories", QStringList()) + cfg.readPathEntry("ScaledDirectories", QStringList());
+     for (const auto &dirName : dirs) {
+         KConfigGroup cg(d->sharedConfig, dirName);
++        const KIconThemeDir section(QString(), dirName, cg);
++        if (!section.isValid()) {
++            continue;
++        }
+         for (const auto &themeDir : std::as_const(themeDirs)) {
+             const QString currentDir(themeDir + dirName + QLatin1Char('/'));
+-            if (!addedDirs.contains(currentDir) && QFileInfo::exists(currentDir)) {
+-                addedDirs.insert(currentDir);
+-                KIconThemeDir *dir = new KIconThemeDir(themeDir, dirName, cg);
+-                if (dir->isValid()) {
+-                    if (dir->scale() > 1) {
+-                        d->mScaledDirs.append(dir);
+-                    } else {
+-                        d->mDirs.append(dir);
+-                    }
+-                } else {
+-                    delete dir;
+-                }
++            if (addedDirs.contains(currentDir)) {
++                continue;
++            }
++            addedDirs.insert(currentDir);
++            KIconThemeDir *dir = new KIconThemeDir(section, themeDir);
++            if (dir->scale() > 1) {
++                d->mScaledDirs.append(dir);
++            } else {
++                d->mDirs.append(dir);
+             }
+         }
+     }
+@@ -510,7 +525,10 @@ QStringList KIconTheme::inherits() const
+ 
+ bool KIconTheme::isValid() const
+ {
+-    return !d->mDirs.isEmpty() || !d->mScaledDirs.isEmpty();
++    const auto exists = [](const KIconThemeDir *dir) {
++        return dir->exists();
++    };
++    return std::any_of(d->mDirs.cbegin(), d->mDirs.cend(), exists) || std::any_of(d->mScaledDirs.cbegin(), d->mScaledDirs.cend(), exists);
+ }
+ 
+ bool KIconTheme::isHidden() const
+@@ -609,7 +627,7 @@ bool KIconTheme::hasContext(KIconLoader::Context context) const
+ {
+     const auto listDirs = d->mDirs + d->mScaledDirs;
+     for (KIconThemeDir *dir : listDirs) {
+-        if (isAnyOrDirContext(dir, context)) {
++        if (dir->exists() && isAnyOrDirContext(dir, context)) {
+             return true;
+         }
+     }
+@@ -819,9 +837,33 @@ KIconThemeDir::KIconThemeDir(const QString &basedir, const QString &themedir, co
+     mbValid = true;
+ }
+ 
++KIconThemeDir::KIconThemeDir(const KIconThemeDir &other, const QString &basedir)
++    : mbValid(other.mbValid)
++    , mType(other.mType)
++    , mContext(other.mContext)
++    , mSize(other.mSize)
++    , mScale(other.mScale)
++    , mMinSize(other.mMinSize)
++    , mMaxSize(other.mMaxSize)
++    , mThreshold(other.mThreshold)
++    , mBaseDir(basedir)
++    , mThemeDir(other.mThemeDir)
++{
++}
++
++bool KIconThemeDir::exists() const
++{
++    Presence presence = mPresence;
++    if (presence == Unknown) {
++        presence = QFileInfo::exists(constructFileName(QString())) ? Present : Missing;
++        mPresence = presence;
++    }
++    return presence == Present;
++}
++
+ QString KIconThemeDir::iconPath(const QString &name) const
+ {
+-    if (!mbValid) {
++    if (!mbValid || !exists()) {
+         return QString();
+     }
+ 

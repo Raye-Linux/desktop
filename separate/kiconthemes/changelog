@@ -1,0 +1,7 @@
+kf6-kiconthemes (6.24.0-0ubuntu2+raye1) resolute; urgency=medium
+
+  * Programs start with less work: an icon folder is looked at when an icon
+    is wanted from it.
+
+ -- techoraye <techoraye@users.noreply.github.com>  Thu, 24 Dec 2026 10:40:00 +0000
+
