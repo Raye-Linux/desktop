@@ -1,0 +1,47 @@
+Description: keep an outside screen readable at the lowest brightness
+ A held "brightness down" key took a monitor to 0, nearly black, and its own buttons
+ cannot bring it back: the picture itself is dimmed. The lowest step is 10 % now.
+Author: techoraye <techoraye@users.noreply.github.com>
+Forwarded: no
+---
+--- a/daemon/controllers/kwinbrightness.cpp
++++ b/daemon/controllers/kwinbrightness.cpp
+@@ -137,6 +137,10 @@
+     , m_desiredDimming(1.0)
+ {
+     connect(m_output.get(), &KScreen::Output::brightnessChanged, this, &KWinDisplayBrightness::handleBrightnessChanged);
++    // a screen left darker than that comes back to it
++    if (m_output->brightness() * maxBrightness() < knownSafeMinBrightness()) {
++        setBrightness(knownSafeMinBrightness(), false);
++    }
+ }
+ 
+ QString KWinDisplayBrightness::id() const
+@@ -151,7 +155,8 @@
+ 
+ int KWinDisplayBrightness::knownSafeMinBrightness() const
+ {
+-    return 0;
++    // the monitor's own buttons cannot undo this dimming: the lowest step stays readable
++    return isInternal() ? 0 : maxBrightness() / 10;
+ }
+ 
+ int KWinDisplayBrightness::maxBrightness() const
+@@ -161,7 +166,7 @@
+ 
+ int KWinDisplayBrightness::brightness() const
+ {
+-    return std::round(m_output->brightness() * 10'000);
++    return std::max<int>(knownSafeMinBrightness(), std::round(m_output->brightness() * 10'000));
+ }
+ 
+ void KWinDisplayBrightness::setBrightness(int brightness, bool allowAnimations)
+@@ -187,7 +192,7 @@
+         return;
+     }
+     m_desiredBrightness = m_output->brightness();
+-    Q_EMIT externalBrightnessChangeObserved(this, std::round(m_output->brightness() * 10'000));
++    Q_EMIT externalBrightnessChangeObserved(this, brightness());
+ }
+ 
+ void KWinDisplayBrightness::applyPendingBrightness()

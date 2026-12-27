@@ -1,3 +1,11 @@
+powerdevil (4:6.6.7-0ubuntu0.1+raye2) resolute; urgency=medium
+
+  * An outside screen stays readable at the lowest brightness: a held
+    "brightness down" key took it to nearly black. A screen left that dark
+    comes back by itself.
+
+ -- techoraye <techoraye@users.noreply.github.com>  Sun, 27 Dec 2026 12:40:30 +0000
+
 powerdevil (4:6.6.7-0ubuntu0.1+raye1) resolute; urgency=high
 
   * The session locks when the screen turns off after idle, when the switch
